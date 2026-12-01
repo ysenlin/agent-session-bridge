@@ -1,0 +1,15 @@
+{
+  "name": "antigravity-session-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local Antigravity desktop session MCP and its consumer skill",
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node src/server.js",
+    "gateway": "node src/gateway.js",
+    "test": "node --test",
+    "probe": "node scripts/probe.js"
+  },
+  "dependencies": { "@modelcontextprotocol/sdk": "1.32.0" }
+}

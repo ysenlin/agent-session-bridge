@@ -1,0 +1,5 @@
+- insert:
+    - id: dsh-session-bridge
+      name: dsh-session-bridge
+      config:
+        allowWrites: false
