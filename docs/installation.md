@@ -28,9 +28,9 @@
 ```sh
 node_path="$(node -p 'process.execPath')"
 codex mcp add antigravity-session -- "$node_path" \
-  /Users/ysl/projects/agent-session-bridge/src/server.js --allow-writes
+  <REPO_DIR>/src/server.js --allow-writes
 agy mcp add antigravity-session -- "$node_path" \
-  /Users/ysl/projects/agent-session-bridge/src/server.js --allow-writes
+  <REPO_DIR>/src/server.js --allow-writes
 ```
 
 `agy mcp add` 的 `--` 确保服务参数不会被 CLI 当成自身参数。不要重复添加插件中的 MCP 配置，避免同一服务被多处注册。Codex 用户 Skill 目录与 symlink 支持依据 [官方 Build skills](https://learn.chatgpt.com/docs/build-skills)；Codex 配置依据 [官方 MCP](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)；Antigravity 原生目录及 manifest 依据 [官方 Plugins](https://antigravity.google/docs/plugins)，服务注册依据 [官方 MCP](https://antigravity.google/docs/mcp)。
