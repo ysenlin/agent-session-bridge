@@ -1,6 +1,6 @@
 # Agent Session Bridge（原 Antigravity Session MCP）
 
-面向本地多智能体顶层会话协作的**两层架构**项目（保留目录名 `antigravity-seccion`），将**技能层（Skills）**与 **MCP / 本地桥接驱动层**清晰分离，支持单端控制与跨智能体事件驱动双向回调。
+面向本地多智能体顶层会话协作的**两层架构**项目，将**技能层（Skills）**与 **MCP / 本地桥接驱动层**清晰分离，支持单端控制与跨智能体事件驱动双向回调。
 
 > **新机器 / 对端 Agent 快速部署**：请直接阅读双平台（macOS & Windows）逐步配置与跨机联调手册：[docs/setup-guide.md](docs/setup-guide.md)。
 

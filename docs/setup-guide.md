@@ -16,7 +16,7 @@
 
 ## 1. 环境准备与项目自检
 
-下文 `<REPO_DIR>` 表示本仓库在当前机器上的绝对路径（如 macOS `/path/to/antigravity-seccion`，Windows `D:\projects\antigravity-seccion`）。
+下文 `<REPO_DIR>` 表示本仓库在当前机器上的绝对路径（如 macOS `/path/to/agent-session-bridge`，Windows `D:\projects\agent-session-bridge`）。
 
 ### 前置依赖
 - **必需**：Node.js **20+**（推荐 22/24 LTS）、npm。

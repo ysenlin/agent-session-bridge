@@ -1,6 +1,6 @@
 # Antigravity session workspace
 
-- 维护桌面独立会话 MCP、直接消费 Skill、适配说明和测试；保留目录拼写 `seccion`。
+- 维护桌面独立会话 MCP、直接消费 Skill、适配说明和测试；仓库与目录名统一为 `agent-session-bridge`。
 - 实现与消费契约以本项目为唯一真相源。通用调度留在 agents-route，CLI 委派留在 agy-delegation；不复制它们的模型或调度规则。
 - 使用真实客户端证据。适配接口是私有 RPC，不按桌面版本号设置白名单；核对当前 macOS 桌面的进程与端点身份、版本和凭据一致性，关键响应结构变化时拒绝操作。
 - 只读探针只报告脱敏统计；不记录 token、完整进程参数、真实项目/会话 ID、标题或历史。测试使用合成数据。

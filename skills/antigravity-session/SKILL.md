@@ -5,7 +5,7 @@ description: 通过配套 MCP 创建和管理 Antigravity 桌面独立聊天，�
 
 # Antigravity 桌面独立会话
 
-消费 `antigravity-session` MCP，由 antigravity-seccion 项目维护。先核对工具实际可用；旧连接缺少新工具时刷新或重新连接。底层连接、凭据和 RPC 由 MCP 处理，无需消费者拼接。
+消费 `antigravity-session` MCP，由 `agent-session-bridge` 项目维护。先核对工具实际可用；旧连接缺少新工具时刷新或重新连接。底层连接、凭据和 RPC 由 MCP 处理，无需消费者拼接。
 
 ## 主控判断与授权
 
