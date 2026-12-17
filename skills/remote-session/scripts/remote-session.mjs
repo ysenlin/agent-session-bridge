@@ -223,6 +223,7 @@ export function parseCli(argv) {
     else if (arg === '--preset') opts.preset = rest[++i];
     else if (arg === '--from-step') opts.fromStep = Number(rest[++i]);
     else if (arg === '--message-sha256') opts.messageSha256 = rest[++i];
+    else if (arg === '--timeout-ms') opts.timeoutMs = Number(rest[++i]);
     else if (arg === '--message') opts.message = rest[++i];
     else if (arg === '--delivery') opts.delivery = rest[++i];
     else if (arg === '--reply-to') opts.replyTo = rest[++i];
@@ -234,7 +235,10 @@ export function parseCli(argv) {
 
 export async function dispatch(argv) {
   const { command, positional, opts } = parseCli(argv);
-  const ctx = opts.stateDir ? { stateDir: opts.stateDir } : {};
+  const ctx = {
+    ...(opts.stateDir ? { stateDir: opts.stateDir } : {}),
+    ...(opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}),
+  };
   if (command === 'pair') return pairPeer(positional[0], positional[1], opts);
   if (command === 'peers') return listPeers(ctx);
   if (command === 'status') return remoteStatus(ctx);
@@ -310,9 +314,21 @@ export async function dispatch(argv) {
         ...(opts.message !== undefined ? { message: opts.message } : {}),
         ...(opts.replyTo !== undefined ? { reply_to: opts.replyTo } : {}),
       };
-    const res = await remoteRpc(alias, runtime, 'create', params, ctx);
+    const callCtx = runtime === 'codex' && ctx.timeoutMs === undefined ? { ...ctx, timeoutMs: 120000 } : ctx;
+    const res = await remoteRpc(alias, runtime, 'create', params, callCtx);
     const id = res.result?.session_id || res.result?.thread_id;
     return { host: alias, runtime, ...(id ? { federated_uri: `agent://${alias}/${runtime}/${id}` } : {}), ...res.result };
+  }
+  if (command === 'resume') {
+    const { host, runtime, session_id } = parseAgentUri(positional[0]);
+    const callCtx = ctx.timeoutMs === undefined ? { ...ctx, timeoutMs: 120000 } : ctx;
+    const res = await remoteRpc(host, runtime, 'resume', {
+      session_id,
+      message: opts.message,
+      ...(opts.model !== undefined ? { model: opts.model } : {}),
+      ...(opts.replyTo ? { reply_to: opts.replyTo } : {}),
+    }, callCtx);
+    return { host, runtime, federated_uri: `agent://${host}/${runtime}/${session_id}`, ...res.result };
   }
   if (command === 'send') {
     const { host, runtime, session_id } = parseAgentUri(positional[0]);

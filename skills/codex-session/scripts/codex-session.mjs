@@ -1,15 +1,14 @@
 #!/usr/bin/env node
-import { execFile } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { promisify } from 'node:util';
 import { prepareWorkspace } from '../../../src/workspace.js';
 import { SessionError } from '../../../src/rpc.js';
 
-const execute = promisify(execFile);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SESSION_ID_RE = /^session id:\s*([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\s*$/im;
 const SAFE_URI = /^[a-z][a-z0-9+.-]*:\/\/[a-zA-Z0-9._:/-]{1,256}$/;
 
 export class CodexSessionError extends Error {
@@ -41,14 +40,49 @@ export function formatCallbackHint(replyTo) {
   return `\n\n[回调指引] 完成后请将结果发回发起方会话 ${uri}。`;
 }
 
-async function runCommand(program, args, timeout = 15000) {
-  try {
-    return await execute(program, args, { timeout, maxBuffer: 4 * 1024 * 1024 });
-  } catch (error) {
-    if (error?.code === 'ENOENT') throw new CodexSessionError('DEPENDENCY_MISSING', `Required binary "${program}" was not found in PATH.`);
-    const detail = (error?.stderr || error?.stdout || '').toString().trim().slice(0, 300);
-    throw new CodexSessionError('COMMAND_FAILED', detail || `Command "${program}" failed.`);
-  }
+function runCommand(program, args, timeout = 15000) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(program, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    const maxBytes = 4 * 1024 * 1024;
+    let stdout = '';
+    let stderr = '';
+    let size = 0;
+    let finished = false;
+    const done = fn => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      fn();
+    };
+    const timer = setTimeout(() => {
+      child.kill();
+      done(() => reject(new CodexSessionError('COMMAND_TIMEOUT', `Command "${program}" timed out after ${timeout}ms.`)));
+    }, timeout);
+    const collect = (chunk, isErr) => {
+      size += chunk.length;
+      if (size > maxBytes) {
+        child.kill();
+        done(() => reject(new CodexSessionError('COMMAND_FAILED', `Command "${program}" output exceeded size limit.`)));
+        return;
+      }
+      if (isErr) stderr += chunk.toString('utf8');
+      else stdout += chunk.toString('utf8');
+    };
+    child.stdout.on('data', chunk => collect(chunk, false));
+    child.stderr.on('data', chunk => collect(chunk, true));
+    child.on('error', error => {
+      if (error?.code === 'ENOENT') {
+        done(() => reject(new CodexSessionError('DEPENDENCY_MISSING', `Required binary "${program}" was not found in PATH.`)));
+      } else {
+        done(() => reject(new CodexSessionError('COMMAND_FAILED', `Command "${program}" failed.`)));
+      }
+    });
+    child.on('close', code => {
+      if (code === 0) return done(() => resolve({ stdout, stderr }));
+      const detail = (stderr || stdout || '').trim().slice(-300);
+      done(() => reject(new CodexSessionError('COMMAND_FAILED', detail || `Command "${program}" exited with code ${code}.`)));
+    });
+  });
 }
 
 async function querySqlite(dbPath, sql, { run = runCommand, exists = existsSync } = {}) {
@@ -67,12 +101,43 @@ export function defaultCodexHome() {
   return process.env.CODEX_HOME || join(homedir(), '.codex');
 }
 
-export function resolveCodexBin({ codexHome = defaultCodexHome(), platform = process.platform, env = process.env, exists = existsSync } = {}) {
+let cachedWinStoreCodexBin;
+
+function defaultQueryStoreLocation() {
+  try {
+    return execFileSync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command', "(Get-AppxPackage -Name 'OpenAI.Codex' -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty InstallLocation)"],
+      { encoding: 'utf8', timeout: 4000, stdio: ['ignore', 'pipe', 'ignore'] },
+    ).trim();
+  } catch {
+    return '';
+  }
+}
+
+export function resolveCodexBin({
+  codexHome = defaultCodexHome(),
+  platform = process.platform,
+  env = process.env,
+  exists = existsSync,
+  queryStoreLocation = defaultQueryStoreLocation,
+} = {}) {
   if (env.CODEX_BIN?.trim()) return env.CODEX_BIN.trim();
   if (platform === 'win32') {
+    if (queryStoreLocation === defaultQueryStoreLocation && cachedWinStoreCodexBin && exists(cachedWinStoreCodexBin)) {
+      return cachedWinStoreCodexBin;
+    }
+    const installLocation = queryStoreLocation();
+    if (installLocation) {
+      const candidate = join(installLocation, 'app', 'resources', 'codex.exe');
+      if (exists(candidate)) {
+        if (queryStoreLocation === defaultQueryStoreLocation) cachedWinStoreCodexBin = candidate;
+        return candidate;
+      }
+    }
     const candidates = [
-      join(codexHome, '.sandbox-bin', 'codex.exe'),
       join(codexHome, 'plugins', '.plugin-appserver', 'codex.exe'),
+      join(codexHome, '.sandbox-bin', 'codex.exe'),
     ];
     for (const candidate of candidates) {
       if (exists(candidate)) return candidate;
@@ -214,13 +279,16 @@ export async function createThread({
     fullMessage,
   ];
   const codexBin = run === runCommand ? resolveCodexBin({ codexHome, exists }) : 'codex';
-  const { stdout = '' } = await run(codexBin, args, timeoutMs);
-  let threadId = null;
-  try {
-    const listed = await listThreads({ limit: 5, cwd: workspace.workspace_path, codexHome, run, exists });
-    threadId = listed.threads[0]?.thread_id ?? null;
-  } catch {
-    threadId = null;
+  const { stdout = '', stderr = '' } = await run(codexBin, args, timeoutMs);
+  const stderrMatch = `${stderr}\n${stdout}`.match(SESSION_ID_RE);
+  let threadId = stderrMatch ? stderrMatch[1].toLowerCase() : null;
+  if (!threadId) {
+    try {
+      const listed = await listThreads({ limit: 5, cwd: workspace.workspace_path, codexHome, run, exists });
+      threadId = listed.threads[0]?.thread_id ?? null;
+    } catch {
+      threadId = null;
+    }
   }
   return {
     status: 'completed',
@@ -251,7 +319,15 @@ export async function resumeThread(input, {
     throw new CodexSessionError('INVALID_ARGUMENT', 'Resume only an active top-level Codex thread.');
   }
   const fullMessage = `${message}${formatCallbackHint(replyTo)}`;
-  const args = ['exec', ...(safeModel ? ['--model', safeModel] : []), 'resume', threadId, fullMessage];
+  const skipGitCheck = !target.cwd || !exists(join(target.cwd, '.git'));
+  const args = [
+    'exec',
+    ...(safeModel ? ['--model', safeModel] : []),
+    'resume',
+    ...(skipGitCheck ? ['--skip-git-repo-check'] : []),
+    threadId,
+    fullMessage,
+  ];
   const codexBin = run === runCommand ? resolveCodexBin({ codexHome, exists }) : 'codex';
   const { stdout = '' } = await run(codexBin, args, timeoutMs);
   return {

@@ -103,7 +103,7 @@ test('queues messages with callback hints and refuses archived or child threads'
       };
     }
     if (program === 'codex' && args[0] === 'exec') {
-      return { stdout: 'synthetic resume output\n', stderr: '' };
+      return { stdout: 'synthetic resume output\n', stderr: 'session id: 55555555-5555-4555-8555-555555555555\n' };
     }
     throw new Error(`Unexpected binary ${program}`);
   };
@@ -140,6 +140,8 @@ test('queues messages with callback hints and refuses archived or child threads'
     run,
   });
   assert.equal(created.status, 'completed');
+  assert.equal(created.thread_id, '55555555-5555-4555-8555-555555555555');
+  assert.equal(created.uri, 'codex://threads/55555555-5555-4555-8555-555555555555');
   assert.equal(created.workspace_created, true);
   assert.equal(created.is_git_repo, true);
   assert.equal(created.model, 'gpt-5-codex');
@@ -159,7 +161,23 @@ test('queues messages with callback hints and refuses archived or child threads'
   assert.deepEqual(plainCall.args.slice(0, 4), ['exec', '--cd', createdPlain.cwd, '--skip-git-repo-check']);
 
   assert.equal(
-    resolveCodexBin({ codexHome: 'C:\\Users\\dev\\.codex', platform: 'win32', env: {}, exists: p => p.endsWith('.sandbox-bin\\codex.exe') }),
+    resolveCodexBin({
+      codexHome: 'C:\\Users\\dev\\.codex',
+      platform: 'win32',
+      env: {},
+      queryStoreLocation: () => 'C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.12.0_x64__abc',
+      exists: p => p.includes('26.12.0'),
+    }),
+    join('C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.12.0_x64__abc', 'app', 'resources', 'codex.exe'),
+  );
+  assert.equal(
+    resolveCodexBin({
+      codexHome: 'C:\\Users\\dev\\.codex',
+      platform: 'win32',
+      env: {},
+      queryStoreLocation: () => '',
+      exists: p => p.endsWith('.sandbox-bin\\codex.exe'),
+    }),
     join('C:\\Users\\dev\\.codex', '.sandbox-bin', 'codex.exe'),
   );
   assert.equal(resolveCodexBin({ env: { CODEX_BIN: '/custom/codex' } }), '/custom/codex');
