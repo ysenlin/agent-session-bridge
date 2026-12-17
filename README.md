@@ -7,18 +7,18 @@
 | 层级 | 组件 | 覆盖端 | 状态 |
 | --- | --- | --- | --- |
 | **技能层（`skills/`）** | [antigravity-session](skills/antigravity-session/SKILL.md) | Antigravity 桌面独立会话（消费本 MCP，支持双向回调） | 已落地（双宿主复用） |
-| **技能层（`skills/`）** | [codex-session](skills/codex-session/SKILL.md) | Codex 桌面/CLI 顶层会话（极薄 Skill，封装官方 `codex queue` / `codex exec resume` 与只读 SQLite） | 已落地（支持与 Antigravity 双向回调） |
+| **技能层（`skills/`）** | [codex-session](skills/codex-session/SKILL.md) | Codex 桌面/CLI 顶层会话（极薄 Skill，封装官方 `codex queue` / `codex exec` 与只读 SQLite；桌面版 UI 可见投递走 `send`/`codex queue`，`create` 为无头 `codex exec`） | 已落地（macOS/Windows 桌面双向与跨机实测通过） |
 | **技能层（`skills/`）** | [workbuddy-session](skills/workbuddy-session/SKILL.md) | WorkBuddy 桌面会话（健康探测 + 只读 SQLite；出站通过 WorkBuddy 原生 `mcp.json` 呼叫外部） | 已落地（只读 + 出站；5.11.3 无外部入站投递 API） |
-| **技能层（`skills/`）** | [dsh-session](skills/dsh-session/SKILL.md) | DeepSeek Harness 顶层会话（通过 `0600` Unix Socket 消费 `dsh-session-bridge`，支持排队/纠正与双向回调） | 已落地（待授权安装至 DSH profile） |
-| **MCP / 驱动层（`src/` & `bridges/`）** | Antigravity Session MCP（`src/server.js`） | macOS Antigravity 桌面私有 RPC（已适配 `2.36.0` daemon 认证与 `ConversationService` 冷会话） | 已落地 |
-| **MCP / 驱动层（`bridges/`）** | [dsh-session-bridge](bridges/dsh-session-bridge/index.mjs) | DeepSeek Harness Cordis 本地薄插件（`0600` Unix Socket / Windows Named Pipe，封装 `sessions` / `sessionPersistence` / `agents`） | 已落地（本机双向实测通过） |
-| **跨机联邦（`src/gateway.js` + `skills/remote-session`）** | [remote-session](skills/remote-session/SKILL.md) + [gateway.js](src/gateway.js) | VPN 局域网跨机联邦（模式 B：6 位一次性短码配对 → 256-bit 持久密钥 + HMAC-SHA256 + ±60s 时间窗 + Nonce 防重放） | 已落地（本机单测与双节点环回通过） |
+| **技能层（`skills/`）** | [dsh-session](skills/dsh-session/SKILL.md) | DeepSeek Harness 顶层会话（通过 `0600` Unix Socket / Windows Named Pipe 消费 `dsh-session-bridge`，支持新建、排队/纠正与双向回调） | 已落地（macOS/Windows 桌面双向与跨机实测通过） |
+| **MCP / 驱动层（`src/` & `bridges/`）** | Antigravity Session MCP（`src/server.js`） | macOS & Windows Antigravity 桌面私有 RPC（已适配 daemon 认证、`ConversationService` 冷会话、模型列举与项目工作空间管理） | 已落地（双平台实测通过） |
+| **MCP / 驱动层（`bridges/`）** | [dsh-session-bridge](bridges/dsh-session-bridge/index.mjs) | DeepSeek Harness Cordis 本地薄插件（`0600` Unix Socket / Windows Named Pipe，封装 `sessions` / `sessionPersistence` / `agents`） | 已落地（macOS/Windows 双向与跨机实测通过） |
+| **跨机联邦（`src/gateway.js` + `skills/remote-session`）** | [remote-session](skills/remote-session/SKILL.md) + [gateway.js](src/gateway.js) | VPN / 私有局域网跨机联邦（模式 B：6 位一次性短码配对 → 256-bit 持久密钥 + HMAC-SHA256 + ±60s 时间窗 + Nonce 防重放） | 已落地（macOS ↔ Windows 全矩阵交叉实测通过） |
 
 ## Antigravity Session MCP 说明
 
 连接已运行的 macOS Antigravity，不按桌面版本号设置白名单；通过进程与端点身份、版本和凭据一致性及响应结构检查判断连接和操作是否可用。Antigravity **2.19.1** 上的真实 MCP 已验证创建空会话、模型发送与回复、运行中即时纠正、请求停止并观察到模型空闲；**2.36.0** 上已实测验证新版 daemon 发现认证、`ConversationService` 冷会话直达以及 Antigravity 内部与 **Antigravity ↔ Codex** 跨智能体双向实时回调。已有 antigravity2-cn 项目默认环境的创建、目录及项目下位置也已实测通过。测试未执行模型文件操作；真实重命名、后台进程停止及其他资源/UI 场景仍需各自证据。
 
-2026-10-03 已完成双宿主安装：两份配置指向同一份 `src/server.js`，带 `--allow-writes`；Skill 使用链接共享源文件。服务目前提供 8 个工具，旧连接需要刷新或重新连接。Codex 当前聊天的工具目录尚未重新载入；安装状态和恢复见 [docs/installation.md](docs/installation.md)。
+2026-10-03 已完成双宿主安装：两份配置指向同一份 `src/server.js`，带 `--allow-writes`；Skill 使用链接共享源文件。服务目前提供 10 个工具，升级后旧连接需要刷新或重新连接；安装状态和恢复见 [docs/installation.md](docs/installation.md)。
 
 ## 启动与验证
 

@@ -53,10 +53,13 @@ node "<SKILL_DIR>/scripts/remote-session.mjs" list win-dev antigravity --limit 2
 # 检查远端指定会话
 node "<SKILL_DIR>/scripts/remote-session.mjs" inspect agent://win-dev/antigravity/<SESSION_ID> --runtime
 
-# 向远端会话发消息（支持 --model / --allow-tools / --no-allow-tools）并附带跨机双向回调
+# 向远端会话发消息（支持 --delivery / --model / --allow-tools / --no-allow-tools）并附带跨机双向回调
+# --delivery when_idle（默认）：普通消息，目标运行中时排队等空闲后处理
+# --delivery interrupt：即时引导/纠正，要求运行中的目标会话在下一步马上处理（Antigravity 原生纠正 / DSH steer）
 node "<SKILL_DIR>/scripts/remote-session.mjs" send \
   agent://win-dev/antigravity/<WIN_SESSION_ID> \
   --message "<任务指令>" \
+  [--delivery when_idle|interrupt] \
   [--model <MODEL_ID>] \
   --reply-to agent://mac-pro/antigravity/<MAC_SESSION_ID>
 

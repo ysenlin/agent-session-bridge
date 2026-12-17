@@ -45,7 +45,7 @@ npm run probe
 
 **预期验收标准**：
 - `npm test` 全部通过（若 Windows 缺少 `openssl`，仅 `rpc.test.js` 合成证书用例可能失败，其余应全通过）。
-- 当本机运行着 Antigravity 桌面端时，`npm run probe` 输出 JSON 包含 `"authentication": "verified"`、`"mcp_tools": 8`、`"mutations": 0`。
+- 当本机运行着 Antigravity 桌面端时，`npm run probe` 输出 JSON 包含 `"authentication": "verified"`、`"mcp_tools": 10`、`"mutations": 0`。
 - 若 `npm run probe` 失败，先停下来排查第 6 节常见故障，不要盲目继续写宿主配置。
 
 ---
@@ -231,6 +231,8 @@ node "$HOME/.agents/skills/remote-session/scripts/remote-session.mjs" send \
 ```
 看到 `"status": "accepted"` 后无需轮询，等待 Windows 会话通过它本机的 `remote-session` 自动把回复推送并唤醒 macOS 当前会话。
 
+> **投递模式区分**：`send` 默认 `--delivery when_idle`（普通消息，目标运行中时排队等待空闲后处理）；若需要目标会话**马上处理/中途即时引导纠偏**（如 Antigravity 即时纠正或 DSH `steer`），显式传入 `--delivery interrupt`。
+
 ---
 
 ## 6. 常见问题速查
@@ -243,3 +245,5 @@ node "$HOME/.agents/skills/remote-session/scripts/remote-session.mjs" send \
 | `AUTH_EXPIRED` | 两台机器系统时钟偏差超过 ±60 秒 | 同步两台机器的 NTP 系统时间 |
 | `WRITES_DISABLED` | 目标机器启动 Gateway 时未加 `--allow-writes` | 仅在用户授权后为目标 Gateway 加上 `--allow-writes` 重启 |
 | `DEPENDENCY_MISSING` (`sqlite3`) | Windows 未安装 `sqlite3` CLI（仅影响 `codex-session`/`workbuddy-session`） | 运行 `winget install SQLite.SQLite` 并重开终端 |
+| Codex 新建会话未显示在桌面侧栏 | `create` 底层走官方无头 `codex exec`（`source=exec`），桌面侧栏仅展示交互式会话 | 需要桌面版 UI 实时可见消费时，请对 `list` 出的已有桌面会话（`source=vscode` 等）使用 `send`（`codex queue`） |
+| DSH `send` 未消费或 `create` 报 `Bridge operation failed` | DSH 刚更新模型配置后尚未重载，或 `dsh-session-bridge` 插件未加载最新版 | 在 DSH 桌面端重载模型或重启 DSH，随后用 `dsh-session.mjs ping` 确认 `ok: true`、`allow_writes: true` |
