@@ -55,8 +55,10 @@ node src/server.js
 | --- | --- | --- |
 | `antigravity_list_sessions` | 可选 `limit` 1–200、`offset`、`include_archived`、`project_id` | 顶级摘要分页；默认 50 条、排除归档；包含来源及侧栏候选判定 |
 | `antigravity_get_session` | `session_id`，可选 `include_runtime` | 回读摘要；运行时读取可查看状态、最近步骤、最新用户指令和模型回复，不返回内部思考 |
-| `antigravity_list_projects` | 可选 `ids`，1–100 个 | 不传 IDs 时仅返回被会话摘要引用的项目，不能代替完整侧栏项目列表 |
-| `antigravity_create_session` | 新 UUID `request_id`、`title`，可选 `workspace_path` 或 `project_id` | 空顶级会话；不发送模型消息、不聚焦窗口；请求默认项目环境而不传新环境/工作树参数 |
+| `antigravity_list_projects` | 可选 `ids`，1–100 个 | 不传 IDs 时优先调用 `ListProjects` 返回全部本地项目及工作区 URI（旧版自动回退为摘要引用项目） |
+| `antigravity_create_project` | 新 UUID `request_id`、`name`、`workspace_path`，可选 `workspace_mode`、`git_repo_path`、`branch`、`init_git` | 在侧栏新建本地项目容器并回读校验；支持绑定已有目录、自动新建目录（`create_dir`）或独立 `git_worktree` |
+| `antigravity_list_models` | 无参数 | 只读列出当前桌面启用的模型 ID、显示标签与默认模型 ID，供 `antigravity_send_message` 选模使用 |
+| `antigravity_create_session` | 新 UUID `request_id`、`title`，可选 `workspace_path` 或 `project_id`，及 `workspace_mode`/`git_repo_path`/`branch`/`init_git` | 空顶级会话；不发送模型消息、不聚焦窗口；`workspace_path` 支持 `existing`/`create_dir`/`git_worktree`，`project_id` 复用项目默认环境 |
 | `antigravity_rename_session` | `session_id`、`title` | 合并标题注释并回读，保留归档、固定及其他注释 |
 | `antigravity_send_message` | 新 UUID `request_id`、`session_id`、`message`，可选 `model`、`allow_tools`、`delivery` | `accepted` 只表示提交；返回 `reply_query`。默认排队，`interrupt` 请求原生即时纠正 |
 | `antigravity_get_reply` | 原样复制 `reply_query`：`session_id`、`from_step`、`message_sha256` | 主动查询并匹配本条指令，排除旧回合输出，返回 waiting/completed/failed/unknown |

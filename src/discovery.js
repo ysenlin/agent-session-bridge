@@ -15,8 +15,8 @@ const WIN_PROC_CMD = "$p = Get-CimInstance Win32_Process | Where-Object { $_.Nam
 const TOKEN = /^[\x21-\x7e]{1,1024}$/;
 const APP_DATA_DIR = /^[a-zA-Z0-9._-]+$/;
 
-async function command(program, args) {
-  try { return (await execute(program, args, { timeout: 3000, maxBuffer: 2 * 1024 * 1024 })).stdout; }
+async function command(program, args, timeout = 3000) {
+  try { return (await execute(program, args, { timeout, maxBuffer: 2 * 1024 * 1024 })).stdout; }
   catch { throw new SessionError('DISCOVERY_FAILED', 'Local process discovery failed.'); }
 }
 
@@ -141,14 +141,14 @@ export async function discover({ pid, platform = process.platform, run = command
     // The current process requests port 0; discover actual listeners owned by that PID.
     ports = listeningPorts(await run('lsof', ['-nP', '-a', '-p', String(candidate.pid), '-iTCP', '-sTCP:LISTEN', '-Fn']));
   } else {
-    const table = windowsProcesses(await run(WIN_PS, ['-NoProfile', '-NonInteractive', '-Command', WIN_PROC_CMD]));
+    const table = windowsProcesses(await run(WIN_PS, ['-NoProfile', '-NonInteractive', '-Command', WIN_PROC_CMD], 6000));
     const parents = new Set(table.filter(row => WIN_APP.test(row.path)).map(row => row.pid));
     const candidates = table.filter(row => WIN_LS.test(row.path) && parents.has(row.parent) && (pid === undefined || row.pid === pid));
     if (candidates.length !== 1) throw new SessionError('DISCOVERY_AMBIGUOUS', 'Expected one running Antigravity desktop language server. Select its PID if several are running.');
     candidate = candidates[0];
     args = candidate.commandLine;
-    const portCmd = `$p = Get-NetTCPConnection -OwningProcess ${candidate.pid} -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.LocalAddress -eq '127.0.0.1' } | Select-Object -ExpandProperty LocalPort; if ($null -eq $p) { '[]' } else { $p | ConvertTo-Json -Compress }`;
-    ports = windowsListeningPorts(await run(WIN_PS, ['-NoProfile', '-NonInteractive', '-Command', portCmd]), candidate.pid);
+    const portCmd = `$p = Get-NetTCPConnection -OwningProcess ${candidate.pid} -ErrorAction SilentlyContinue | Where-Object { $_.LocalAddress -eq '127.0.0.1' -and ($_.State -eq 'Listen' -or ($_.RemoteAddress -eq '0.0.0.0' -and $_.RemotePort -eq 0 -and [int]$_.State -eq 0)) } | Select-Object -ExpandProperty LocalPort; if ($null -eq $p) { '[]' } else { $p | ConvertTo-Json -Compress }`;
+    ports = windowsListeningPorts(await run(WIN_PS, ['-NoProfile', '-NonInteractive', '-Command', portCmd], 6000), candidate.pid);
   }
   const cliToken = flag(args, 'csrf_token');
   const version = flag(args, 'override_ide_version');

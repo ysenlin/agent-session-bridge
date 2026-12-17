@@ -42,16 +42,32 @@ node "<SKILL_DIR>/scripts/codex-session.mjs" send \
 - **事件驱动回调**：携带 `--reply-to antigravity://<CURRENT_SESSION_ID>` 时，会自动附带回调指引，让 Codex 完成后直接调用 `antigravity_send_message` 将结果发回当前会话并唤醒，无需定时器轮询。
 - **禁止盲目重发**：入队后如不确定是否已被消费，先跑 `inspect` 查看 `queued_messages` 与 `updated_at_ms`，不要重复执行 `send`。
 
-### 3. 同步有界续跑（仅在需要单次阻塞拿输出时）
+### 3. 在新任务空间创建 Codex 会话或有界续跑（支持选模）
 
 ```bash
+# 新建独立目录或 git worktree 并发起新 Codex 会话
+node "<SKILL_DIR>/scripts/codex-session.mjs" create \
+  --cwd /path/to/new-task-space \
+  --workspace-mode create_dir --init-git \
+  --model <MODEL_ID> \
+  --message "<首条任务指令>"
+
+# 从已有 Git 仓库创建隔离 worktree 并启动新会话
+node "<SKILL_DIR>/scripts/codex-session.mjs" create \
+  --cwd /path/to/repo-wt-task \
+  --workspace-mode git_worktree --git-repo /path/to/repo --branch task/my-feature \
+  --model <MODEL_ID> \
+  --message "<首条任务指令>"
+
+# 对已有空闲线程同步续跑（支持 --model）
 node "<SKILL_DIR>/scripts/codex-session.mjs" resume \
   codex://threads/<UUID> \
+  --model <MODEL_ID> \
   --message "<有界指令>"
 ```
 
-- 底层调用 `codex exec resume <UUID> <TEXT>`，直接返回本次模型输出。
-- 仅用于目标线程当前未在桌面端处于 `RUNNING` 状态的场景，避免与桌面端争用 `thread-writer-locks/`。
+- `create` 先经统一任务空间模块准备目录/worktree，再调用官方 `codex exec --cd <cwd> [--model <model>] <TEXT>`，并尝试从 `state_5.sqlite` 回读最新 `thread_id`。
+- `resume` 底层调用 `codex exec [--model <model>] resume <UUID> <TEXT>`，仅用于目标线程当前未在桌面端处于 `RUNNING` 状态的场景，避免与桌面端争用 `thread-writer-locks/`。
 
 ## 跨智能体双向协作约定
 

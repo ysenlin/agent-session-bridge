@@ -4,6 +4,7 @@ import { isAbsolute } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { discover } from './discovery.js';
 import { rpc, object, SessionError } from './rpc.js';
+import { prepareWorkspace, WORKSPACE_MODES } from './workspace.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ID = /^[a-zA-Z0-9_-]{1,200}$/;
@@ -119,6 +120,12 @@ export function checkedConversations(response) {
   };
 }
 
+function checkedProjectIds(response) {
+  schema(object(response) && Object.keys(response).every(key => key === 'projectIds'));
+  schema(response.projectIds === undefined || (Array.isArray(response.projectIds) && response.projectIds.every(id => typeof id === 'string' && ID.test(id))));
+  return response.projectIds ?? [];
+}
+
 function checkedProjects(response) {
   schema(object(response) && Object.keys(response).every(key => ['projects', 'notFoundIds', 'failedIds', 'errorMessages'].includes(key)));
   schema(response.projects === undefined || Array.isArray(response.projects));
@@ -128,6 +135,14 @@ function checkedProjects(response) {
     schema(project.archived === undefined || typeof project.archived === 'boolean');
     return project;
   });
+}
+
+function extractProjectWorkspaceUris(project) {
+  const resources = project?.projectResources?.resources;
+  if (!Array.isArray(resources)) return [];
+  return resources
+    .map(resource => (object(resource) ? (resource.folderUri ?? resource.gitFolder?.folderUri) : undefined))
+    .filter(uri => typeof uri === 'string' && uri.length > 0);
 }
 
 async function localDirectory(path) {
@@ -186,7 +201,7 @@ function checkedTrajectory(response, sessionId) {
   }) };
 }
 
-function selectedModel(response, requested) {
+function checkedModels(response) {
   schema(object(response) && Array.isArray(response.clientModelConfigs));
   const models = response.clientModelConfigs.filter(model => {
     schema(object(model) && typeof model.modelId === 'string' && typeof model.label === 'string');
@@ -195,15 +210,22 @@ function selectedModel(response, requested) {
     return !model.disabled;
   });
   const preferred = response.defaultOverrideModelConfig?.modelOrAlias?.model;
-  const model = requested === undefined ? models.find(item => item.modelOrAlias.model === preferred) :
+  const defaultModel = models.find(item => item.modelOrAlias.model === preferred) ?? null;
+  return { models, defaultModel };
+}
+
+function selectedModel(response, requested) {
+  const { models, defaultModel } = checkedModels(response);
+  const model = requested === undefined ? defaultModel :
     models.find(item => item.modelId === requested);
   argument(!!model, `Choose an available model ID: ${models.map(item => item.modelId).join(', ')}. Omit model to use the desktop default.`);
   return model;
 }
 
 export class SessionAdapter {
-  constructor({ allowWrites = false, pid, discovery = discover, call = rpc } = {}) {
+  constructor({ allowWrites = false, pid, discovery = discover, call = rpc, workspacePrep = prepareWorkspace } = {}) {
     this.allowWrites = allowWrites; this.pid = pid; this.discovery = discovery; this.call = call;
+    this.workspacePrep = workspacePrep;
     this.attempts = new Map(); this.writing = false;
   }
   async connect() { return this.discovery({ pid: this.pid }); }
@@ -274,13 +296,172 @@ export class SessionAdapter {
     fields(args, ['ids']);
     if (args.ids !== undefined) { argument(Array.isArray(args.ids) && args.ids.length >= 1 && args.ids.length <= 100); args.ids.forEach(opaqueId); }
     const connection = await this.connect();
-    const ids = args.ids ?? [...new Set(Object.values(await this.allSummaries(connection)).map(summary => summary.project_id).filter(Boolean))];
+    let ids = args.ids;
+    let scope = 'requested_ids';
+    if (ids === undefined) {
+      try {
+        ids = checkedProjectIds(await this.call(connection, 'ListProjects', {}));
+        scope = 'all_local_projects';
+      } catch (error) {
+        if (error instanceof SessionError && error.code === 'RPC_REJECTED') {
+          ids = [...new Set(Object.values(await this.allSummaries(connection)).map(summary => summary.project_id).filter(Boolean))];
+          scope = 'projects_referenced_by_session_summaries';
+        } else {
+          throw error;
+        }
+      }
+    }
     const projects = [];
     for (let index = 0; index < ids.length; index += 100) {
       projects.push(...checkedProjects(await this.call(connection, 'ReadProjects', { ids: ids.slice(index, index + 100) })));
     }
-    return { scope: args.ids ? 'requested_ids' : 'projects_referenced_by_session_summaries',
-      projects: projects.map(project => ({ project_id: project.id, name: project.name, archived: project.archived ?? false })) };
+    return {
+      scope,
+      projects: projects.map(project => ({
+        project_id: project.id,
+        name: project.name,
+        archived: project.archived ?? false,
+        workspace_uris: extractProjectWorkspaceUris(project),
+      })),
+    };
+  }
+
+  async createProject(args) {
+    fields(args, ['request_id', 'name', 'workspace_path', 'workspace_mode', 'git_repo_path', 'branch', 'init_git'], ['request_id', 'name', 'workspace_path']);
+    argument(typeof args.request_id === 'string' && UUID.test(args.request_id), 'request_id must be a fresh UUID, retained for recovery.');
+    title(args.name);
+    const workspaceMode = args.workspace_mode ?? 'existing';
+    argument(WORKSPACE_MODES.includes(workspaceMode), `workspace_mode must be one of: ${WORKSPACE_MODES.join(', ')}.`);
+    argument(args.init_git === undefined || typeof args.init_git === 'boolean', 'init_git must be a boolean.');
+    const key = `project:${args.request_id.toLowerCase()}`;
+    const projectId = args.request_id.toLowerCase();
+    const signature = JSON.stringify({
+      request_id: projectId,
+      name: args.name,
+      workspace_path: args.workspace_path,
+      workspace_mode: workspaceMode,
+      git_repo_path: args.git_repo_path ?? null,
+      branch: args.branch ?? null,
+      init_git: args.init_git ?? false,
+    });
+    const prior = this.attempts.get(key);
+    if (prior) { argument(prior.signature === signature, 'A request ID cannot be reused with different project arguments.'); return prior.result; }
+    this.beginWrite();
+    let phase = 'preflight';
+    let createConfirmed = false;
+    let mutated = false;
+    let workspace = null;
+    try {
+      const connection = await this.connect();
+      const existing = checkedProjects(await this.call(connection, 'ReadProjects', { ids: [projectId] }));
+      if (existing.some(project => project.id === projectId)) {
+        throw new SessionError('ID_CONFLICT', 'request_id already identifies an existing desktop project. Choose a fresh UUID.');
+      }
+      phase = 'workspace';
+      workspace = await this.workspacePrep({
+        workspace_path: args.workspace_path,
+        workspace_mode: workspaceMode,
+        git_repo_path: args.git_repo_path,
+        branch: args.branch,
+        init_git: args.init_git ?? false,
+      });
+      phase = 'create_project';
+      mutated = true;
+      const pending = {
+        status: 'unknown',
+        request_id: projectId,
+        project_id: null,
+        recovery_project_id: projectId,
+        name: args.name,
+        workspace_path: workspace.workspace_path,
+        workspace_uri: workspace.workspace_uri,
+        workspace_mode: workspace.workspace_mode,
+        workspace_created: workspace.workspace_created,
+        is_git_repo: workspace.is_git_repo,
+        git_branch: workspace.git_branch,
+        phase,
+        retry_allowed: false,
+        ui_visible: 'unverified',
+      };
+      this.attempts.set(key, { signature, result: pending });
+      const resource = workspace.is_git_repo
+        ? { gitFolder: { folderUri: workspace.workspace_uri, ...(workspace.git_branch ? { defaultBranch: workspace.git_branch } : {}) } }
+        : { folderUri: workspace.workspace_uri };
+      const created = await this.call(connection, 'CreateProject', {
+        project: {
+          id: projectId,
+          name: args.name,
+          projectResources: { resources: [resource] },
+          isWorkspaceOnly: false,
+          settings: {},
+        },
+      });
+      schema(object(created));
+      if (created.project !== undefined) {
+        schema(object(created.project) && created.project.id === projectId);
+      }
+      createConfirmed = true;
+      phase = 'readback';
+      const readback = checkedProjects(await this.call(connection, 'ReadProjects', { ids: [projectId] }));
+      const found = readback.find(project => project.id === projectId);
+      let verified = false;
+      if (found && !found.archived && found.name === args.name) {
+        try {
+          const uris = await projectWorkspaceUris(found);
+          verified = uris.includes(workspace.workspace_uri);
+        } catch {
+          verified = false;
+        }
+      }
+      const result = {
+        ...pending,
+        status: verified ? 'created' : 'partial',
+        project_id: projectId,
+        phase,
+        summary_verified: verified,
+      };
+      this.attempts.set(key, { signature, result });
+      return result;
+    } catch (error) {
+      if (!mutated) throw error;
+      const result = {
+        status: createConfirmed ? 'partial' : 'unknown',
+        request_id: projectId,
+        project_id: createConfirmed ? projectId : null,
+        recovery_project_id: projectId,
+        name: args.name,
+        workspace_path: workspace?.workspace_path ?? null,
+        workspace_uri: workspace?.workspace_uri ?? null,
+        workspace_mode: workspace?.workspace_mode ?? workspaceMode,
+        workspace_created: workspace?.workspace_created ?? false,
+        is_git_repo: workspace?.is_git_repo ?? false,
+        git_branch: workspace?.git_branch ?? null,
+        phase,
+        retry_allowed: false,
+        ui_visible: 'unverified',
+        error: safeError(error),
+      };
+      this.attempts.set(key, { signature, result });
+      return result;
+    } finally {
+      this.writing = false;
+    }
+  }
+
+  async models(args = {}) {
+    fields(args, []);
+    const connection = await this.connect();
+    const { models, defaultModel } = checkedModels(await this.call(connection, 'GetCascadeModelConfigData', {}));
+    return {
+      desktop_version: connection.version,
+      default_model_id: defaultModel?.modelId ?? null,
+      total: models.length,
+      models: models.map(item => ({
+        model_id: item.modelId,
+        label: item.label,
+        is_default: item.modelId === defaultModel?.modelId,
+      })),
+    };
   }
 
   async trajectory(connection, sessionId) {
@@ -405,23 +586,45 @@ export class SessionAdapter {
   }
 
   async create(args) {
-    fields(args, ['request_id', 'title', 'workspace_path', 'project_id'], ['request_id', 'title']);
+    fields(args, ['request_id', 'title', 'workspace_path', 'project_id', 'workspace_mode', 'git_repo_path', 'branch', 'init_git'], ['request_id', 'title']);
     argument(typeof args.request_id === 'string' && UUID.test(args.request_id), 'request_id must be a fresh UUID, retained for recovery.');
     title(args.title);
     argument(!(args.workspace_path !== undefined && args.project_id !== undefined), 'Choose a workspace path or an existing project.');
-    if (args.project_id !== undefined) opaqueId(args.project_id);
+    if (args.project_id !== undefined) {
+      opaqueId(args.project_id);
+      argument(args.workspace_mode === undefined && args.git_repo_path === undefined && args.branch === undefined && args.init_git === undefined,
+        'workspace_mode, git_repo_path, branch, and init_git cannot be combined with project_id.');
+    }
+    if (args.workspace_path === undefined) {
+      argument(args.workspace_mode === undefined && args.git_repo_path === undefined && args.branch === undefined && args.init_git === undefined,
+        'workspace_path is required when configuring workspace_mode, git_repo_path, branch, or init_git.');
+    }
     const key = args.request_id.toLowerCase(); const signature = JSON.stringify(args);
     const prior = this.attempts.get(key);
     if (prior) { argument(prior.signature === signature, 'A request ID cannot be reused with different arguments.'); return prior.result; }
     this.beginWrite();
     let phase = 'preflight'; let startConfirmed = false; let mutated = false;
+    let preparedWorkspace = null;
     try {
       const connection = await this.connect();
       const before = await this.summaries(connection);
       if (before[key]) throw new SessionError('ID_CONFLICT', 'request_id already identifies a desktop session. Choose a fresh ID only for an intentional new creation.');
       let workspaceUris = [];
       let projectEnvConfig;
-      if (args.workspace_path !== undefined) workspaceUris = [await localDirectory(args.workspace_path)];
+      if (args.workspace_path !== undefined) {
+        if (args.workspace_mode === undefined && args.git_repo_path === undefined && args.branch === undefined && args.init_git === undefined) {
+          workspaceUris = [await localDirectory(args.workspace_path)];
+        } else {
+          preparedWorkspace = await this.workspacePrep({
+            workspace_path: args.workspace_path,
+            workspace_mode: args.workspace_mode ?? 'existing',
+            git_repo_path: args.git_repo_path,
+            branch: args.branch,
+            init_git: args.init_git ?? false,
+          });
+          workspaceUris = [preparedWorkspace.workspace_uri];
+        }
+      }
       if (args.project_id !== undefined) {
         const projects = checkedProjects(await this.call(connection, 'ReadProjects', { ids: [args.project_id] }));
         const project = projects.find(project => project.id === args.project_id);
@@ -475,7 +678,14 @@ export class SessionAdapter {
       const verified = !!summary && summary.top_level && summary.sidebar_candidate && summary.title === args.title &&
         summary.project_id === (args.project_id ?? null);
       const result = { status: verified ? 'created' : 'partial', request_id: key, session_id: key,
-        recovery_session_id: key, phase, summary_verified: verified, ui_visible: 'unverified', retry_allowed: false };
+        recovery_session_id: key, phase, summary_verified: verified, ui_visible: 'unverified', retry_allowed: false,
+        ...(preparedWorkspace ? {
+          workspace_path: preparedWorkspace.workspace_path,
+          workspace_uri: preparedWorkspace.workspace_uri,
+          workspace_mode: preparedWorkspace.workspace_mode,
+          workspace_created: preparedWorkspace.workspace_created,
+          git_branch: preparedWorkspace.git_branch,
+        } : {}) };
       this.attempts.set(key, { signature, result }); return result;
     } catch (error) {
       if (!mutated) throw error;

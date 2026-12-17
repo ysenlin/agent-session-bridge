@@ -39,17 +39,31 @@ node "<SKILL_DIR>/scripts/remote-session.mjs" status
 node "<SKILL_DIR>/scripts/remote-session.mjs" peers
 node "<SKILL_DIR>/scripts/remote-session.mjs" health win-dev
 
+# 查看远端项目与可用模型
+node "<SKILL_DIR>/scripts/remote-session.mjs" projects win-dev antigravity
+node "<SKILL_DIR>/scripts/remote-session.mjs" models win-dev antigravity
+
+# 在远端 Antigravity 新建侧栏项目工作空间（支持 existing / create_dir / git_worktree）
+node "<SKILL_DIR>/scripts/remote-session.mjs" create-project win-dev antigravity \
+  --name "New Task Project" --cwd /path/to/new-space --workspace-mode create_dir --init-git
+
 # 列举远端机器上的 Antigravity / Codex / DSH / WorkBuddy 会话
 node "<SKILL_DIR>/scripts/remote-session.mjs" list win-dev antigravity --limit 20
 
 # 检查远端指定会话
 node "<SKILL_DIR>/scripts/remote-session.mjs" inspect agent://win-dev/antigravity/<SESSION_ID> --runtime
 
-# 向远端会话发消息并附带跨机双向回调（零轮询）
+# 向远端会话发消息（支持 --model / --allow-tools / --no-allow-tools）并附带跨机双向回调
 node "<SKILL_DIR>/scripts/remote-session.mjs" send \
   agent://win-dev/antigravity/<WIN_SESSION_ID> \
   --message "<任务指令>" \
+  [--model <MODEL_ID>] \
   --reply-to agent://mac-pro/antigravity/<MAC_SESSION_ID>
+
+# 主动拉取远端 Antigravity 回复（使用 send 返回的 reply_query）
+node "<SKILL_DIR>/scripts/remote-session.mjs" reply \
+  agent://win-dev/antigravity/<WIN_SESSION_ID> \
+  --from-step <N> --message-sha256 <SHA256>
 
 # 停止远端会话
 node "<SKILL_DIR>/scripts/remote-session.mjs" stop agent://win-dev/antigravity/<WIN_SESSION_ID>

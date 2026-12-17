@@ -49,7 +49,9 @@
 
 2026-11-30：适配 Antigravity 2.36.0 的认证变更（移除命令行 `--csrf_token` 与根 HTML 明文 `csrfToken`，改为匹配 `~/.gemini/<app_data_dir>/daemon/` 发现文件并继续核对进程 PID、监听端口、版本号与根 HTML 身份）。本机 2.36.0 只读探针与全量只读 RPC（摘要、项目、模型配置、会话轨迹）通过，写入次数为 0；随后在授权测试会话中通过 2.36.0 冷会话发送与跨顶层会话双向回调实测。
 
-2026-12-01：补齐 Windows（`win32`）进程/端口发现分支（PowerShell `Get-CimInstance Win32_Process` + `Get-NetTCPConnection`，复用同一套 daemon 发现文件与根 HTML 身份校验）以及 DSH 薄插件 Windows Named Pipe（`\\.\pipe\dsh-session-bridge-<user>`）。Windows 分支目前仅通过合成单元测试覆盖，尚未在真实 Windows 桌面运行 `npm run probe` 实测。
+2026-12-01：补齐 Windows（`win32`）进程/端口发现分支（PowerShell `Get-CimInstance Win32_Process` + `Get-NetTCPConnection`，复用同一套 daemon 发现文件与根 HTML 身份校验）以及 DSH 薄插件 Windows Named Pipe（`\\.\pipe\dsh-session-bridge-<user>`）。
+
+2026-12-17：Windows 实机 Antigravity `2.41.2` 只读探针与 MCP 校验通过（兼容 `Get-NetTCPConnection` 返回 `State == 0` 且 `RemoteAddress == 0.0.0.0 && RemotePort == 0` 的监听端口，并为 CLI/服务入口补齐 `realpathSync`）。从本机 `2.41.2` 定向核实 `LanguageServerService/ListProjects`、`LanguageServerService/CreateProject`（请求体 `{ project: { id, name, projectResources: { resources }, isWorkspaceOnly: false, settings: {} } }`，Git 目录使用 `gitFolder`，普通目录使用 `folderUri`）与 `GetCascadeModelConfigData` 只读枚举；新增 `antigravity_list_models`、`antigravity_create_project` 与跨 Agent 可复用的本地任务空间准备模块 `src/workspace.js`（支持 `existing`、`create_dir`、`git_worktree`），并按顺序接入 Antigravity、Codex、DSH 与 WorkBuddy（WorkBuddy 仍保持只读+本地空间准备边界）。上述新增写入路径已由合成及临时 Git 仓库单测覆盖，真实 Antigravity `CreateProject` 与 UI 侧栏显示仍需在用户授权下单独实机验收。
 
 不设置桌面版本白名单，版本号变化本身不拦截操作。每次连接仍核对进程与 loopback 端点的身份、版本元数据和凭据一致性；操作仍检查实际响应结构。升级后用只读探针确认当前接口可用；若实际字段、枚举或调用发生变化，再针对变化补适配及回归。真实写入和 UI 验收仍须处于用户授权的运行时任务范围内；只读通过不提高未验收写入能力的验证等级。
 

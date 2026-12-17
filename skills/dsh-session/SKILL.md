@@ -26,8 +26,11 @@ node "<SKILL_DIR>/scripts/dsh-session.mjs" list --limit 20
 # 检查指定会话状态与最近回复
 node "<SKILL_DIR>/scripts/dsh-session.mjs" inspect dsh://<SESSION_ID>
 
-# 新建一个顶层会话（需指定已有绝对工作目录）
-node "<SKILL_DIR>/scripts/dsh-session.mjs" create --cwd /path/to/workspace
+# 新建顶层会话（支持已有目录、create_dir 或 git_worktree，及可选模型/preset 覆盖）
+node "<SKILL_DIR>/scripts/dsh-session.mjs" create \
+  --cwd /path/to/workspace \
+  [--workspace-mode existing|create_dir|git_worktree] [--git-repo /path/to/repo] [--branch task/feat] [--init-git] \
+  [--provider <provider>] [--model <model>] [--reasoning-effort <level>] [--preset <preset>]
 
 # 发送消息并触发零轮询双向回调（默认 when_idle；即时纠正用 --delivery interrupt）
 node "<SKILL_DIR>/scripts/dsh-session.mjs" send \

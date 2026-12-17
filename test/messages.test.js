@@ -37,6 +37,19 @@ function fixture() {
   return { adapter, state, calls };
 }
 
+test('models lists enabled desktop models and identifies the default without exposing disabled ones', async () => {
+  const f = fixture();
+  const listed = await f.adapter.models();
+  assert.equal(listed.desktop_version, '2.19.1');
+  assert.equal(listed.default_model_id, 'synthetic-default');
+  assert.equal(listed.total, 2);
+  assert.deepEqual(listed.models, [
+    { model_id: 'synthetic-default', label: 'Synthetic default', is_default: true },
+    { model_id: 'synthetic-other', label: 'Other', is_default: false },
+  ]);
+  await assert.rejects(f.adapter.models({ extra: true }), { code: 'INVALID_ARGUMENT' });
+});
+
 test('idle send resolves a live default and records a baseline; replay sends only once', async () => {
   const f = fixture(); f.state.steps = [input(), response('Old reply')];
   const sent = await f.adapter.send(args);

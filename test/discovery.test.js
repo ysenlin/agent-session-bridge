@@ -148,6 +148,7 @@ test('discovers Windows Antigravity desktop via PowerShell Win32_Process, Get-Ne
   });
   assert.deepEqual(result, { pid: 200, port: 51001, token: 'win-synthetic-token', version: '2.36.0' });
   assert.equal(calls.every(c => c.program === 'powershell.exe'), true);
+  assert.match(calls[1].args.at(-1), /State -eq 'Listen'.*\[int\]\$_\.State -eq 0/);
   assert.equal(windowsProcesses(winProcJson).length, 3);
   assert.deepEqual(windowsListeningPorts('  TCP    127.0.0.1:51001   0.0.0.0:0   LISTENING   200\r\n  TCP    0.0.0.0:51003   0.0.0.0:0   LISTENING   200\r\n', 200), [51001]);
   assert.equal(flag('--override_ide_version="2.36.0"', 'override_ide_version'), '2.36.0');

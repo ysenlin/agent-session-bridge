@@ -1,6 +1,7 @@
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { SessionAdapter, safeError } from './sessions.js';
 
@@ -19,13 +20,27 @@ export const TOOLS = [
   tool('antigravity_get_session', 'Read a desktop summary. Set include_runtime=true to inspect current execution, recent step types/statuses, latest user prompt and model response before deciding to send, correct, queue or stop. Does not expose model thinking. Absence does not prove a previous creation did not run.', {
     session_id: id, include_runtime: { type: 'boolean', default: false },
   }, ['session_id'], true),
-  tool('antigravity_list_projects', 'Read existing projects. Without ids, returns only projects referenced by session summaries, not every sidebar project.', {
+  tool('antigravity_list_projects', 'Read local desktop projects. Without ids, prefers ListProjects for all local sidebar projects and falls back to projects referenced by session summaries on older desktops.', {
     ids: { type: 'array', items: id, minItems: 1, maxItems: 100 },
   }, [], true),
-  tool('antigravity_create_session', 'Create an empty top-level desktop chat; no model message. workspace_path sets a working folder and leaves the chat in the standalone session list. project_id associates it with an existing sidebar project and uses that project default working folder. Both are top-level chats; choose according to the intended location. Requires user authorization and --allow-writes. Retain a fresh UUID request_id; never blindly retry an uncertain create.', {
+  tool('antigravity_create_project', 'Create a new Antigravity sidebar project bound to a local workspace folder. Supports existing directories, creating a fresh folder (workspace_mode="create_dir"), or creating an isolated git worktree (workspace_mode="git_worktree" with git_repo_path). Requires user authorization and --allow-writes. Retain a fresh UUID request_id; never blindly retry an uncertain create.', {
+    request_id: { type: 'string', format: 'uuid' },
+    name: title,
+    workspace_path: { ...string, description: 'Absolute local directory path for the project. Must already exist when workspace_mode is existing; must not exist when workspace_mode is create_dir or git_worktree.' },
+    workspace_mode: { type: 'string', enum: ['existing', 'create_dir', 'git_worktree'], default: 'existing', description: 'existing binds an existing folder; create_dir creates a new local folder; git_worktree creates a new git worktree from git_repo_path.' },
+    git_repo_path: { ...string, description: 'Existing local git repository path. Required only when workspace_mode is git_worktree.' },
+    branch: { ...string, minLength: 1, maxLength: 100, description: 'Optional new git branch name when workspace_mode is git_worktree.' },
+    init_git: { type: 'boolean', default: false, description: 'Initialize a new git repository when workspace_mode is create_dir.' },
+  }, ['request_id', 'name', 'workspace_path'], false),
+  tool('antigravity_list_models', 'List currently enabled desktop model IDs, labels, and the default model ID for use in antigravity_send_message.', {}, [], true),
+  tool('antigravity_create_session', 'Create an empty top-level desktop chat; no model message. workspace_path sets a working folder (optionally created via workspace_mode="create_dir" or "git_worktree") and leaves the chat in the standalone session list. project_id associates it with an existing sidebar project and uses that project default working folder. Both are top-level chats; choose according to the intended location. Requires user authorization and --allow-writes. Retain a fresh UUID request_id; never blindly retry an uncertain create.', {
     request_id: { type: 'string', format: 'uuid' }, title,
-    workspace_path: { ...string, description: 'Existing absolute working directory for a standalone chat. Does NOT join a project even if the folder matches. Mutually exclusive with project_id.' },
-    project_id: { ...id, description: 'Existing active sidebar project ID, found with list_projects. Creates under that project using its default local folders; mutually exclusive with workspace_path. Does not create a project, environment or worktree.' },
+    workspace_path: { ...string, description: 'Absolute local working directory for a standalone chat. Does NOT join a project even if the folder matches. Mutually exclusive with project_id.' },
+    project_id: { ...id, description: 'Existing active sidebar project ID, found with list_projects or create_project. Creates under that project using its default local folders; mutually exclusive with workspace_path.' },
+    workspace_mode: { type: 'string', enum: ['existing', 'create_dir', 'git_worktree'], description: 'Optional preparation mode for workspace_path (defaults to existing). Mutually exclusive with project_id.' },
+    git_repo_path: { ...string, description: 'Existing local git repository path when workspace_mode is git_worktree.' },
+    branch: { ...string, minLength: 1, maxLength: 100, description: 'Optional new git branch name when workspace_mode is git_worktree.' },
+    init_git: { type: 'boolean', description: 'Initialize git when workspace_mode is create_dir.' },
   }, ['request_id', 'title'], false),
   tool('antigravity_rename_session', 'Rename an existing independent desktop session with annotation merge, then read back. Requires user authorization and --allow-writes. Later model-generated titles may overwrite it; no model task is sent.', {
     session_id: id, title,
@@ -47,8 +62,8 @@ export const TOOLS = [
   }, ['request_id', 'session_id'], false),
 ];
 const HANDLERS = { antigravity_list_sessions: 'list', antigravity_get_session: 'get', antigravity_list_projects: 'projects',
-  antigravity_create_session: 'create', antigravity_rename_session: 'rename',
-  antigravity_send_message: 'send', antigravity_get_reply: 'reply', antigravity_stop_session: 'stop' };
+  antigravity_create_project: 'createProject', antigravity_list_models: 'models', antigravity_create_session: 'create',
+  antigravity_rename_session: 'rename', antigravity_send_message: 'send', antigravity_get_reply: 'reply', antigravity_stop_session: 'stop' };
 
 export function createServer(adapter = new SessionAdapter()) {
   const server = new Server({ name: 'antigravity-session', version: '0.1.0' }, { capabilities: { tools: {} } });
@@ -78,7 +93,7 @@ export function options(args) {
   return result;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   try { await createServer(new SessionAdapter(options(process.argv.slice(2)))).connect(new StdioServerTransport()); }
   catch { process.stderr.write('Antigravity session MCP failed to start. Check arguments and installed dependencies.\n'); process.exitCode = 1; }
 }

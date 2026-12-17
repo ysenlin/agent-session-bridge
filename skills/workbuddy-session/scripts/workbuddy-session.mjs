@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import http from 'node:http';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
+import { prepareWorkspace } from '../../../src/workspace.js';
+import { SessionError } from '../../../src/rpc.js';
 
 const execute = promisify(execFile);
 const ID = /^[a-zA-Z0-9_-]{1,200}$/;
@@ -148,6 +150,30 @@ FROM sessions WHERE id = '${sessionId}' LIMIT 1;`, { run, exists });
   };
 }
 
+export async function prepareWorkBuddyWorkspace({
+  cwd, workspaceMode = 'existing', gitRepo, branch, initGit = false,
+} = {}, { workspacePrep = prepareWorkspace } = {}) {
+  try {
+    const workspace = await workspacePrep({
+      workspace_path: cwd,
+      workspace_mode: workspaceMode,
+      git_repo_path: gitRepo,
+      branch,
+      init_git: Boolean(initGit),
+    });
+    return {
+      status: 'prepared',
+      ...workspace,
+      inbound_session_create_supported: false,
+      outbound_mcp_supported: true,
+      next_step: 'Open workspace_path in WorkBuddy desktop or delegate session creation from WorkBuddy via outbound MCP.',
+    };
+  } catch (error) {
+    if (error instanceof SessionError) throw new WorkBuddySessionError(error.code, error.message);
+    throw error;
+  }
+}
+
 export function parseCli(argv) {
   const [command, ...rest] = argv;
   const opts = {};
@@ -155,8 +181,12 @@ export function parseCli(argv) {
   for (let i = 0; i < rest.length; i++) {
     const arg = rest[i];
     if (arg === '--include-deleted') opts.includeDeleted = true;
+    else if (arg === '--init-git') opts.initGit = true;
     else if (arg === '--limit') opts.limit = Number(rest[++i]);
     else if (arg === '--cwd') opts.cwd = rest[++i];
+    else if (arg === '--workspace-mode') opts.workspaceMode = rest[++i];
+    else if (arg === '--git-repo') opts.gitRepo = rest[++i];
+    else if (arg === '--branch') opts.branch = rest[++i];
     else if (arg.startsWith('--')) throw new WorkBuddySessionError('INVALID_ARGUMENT', `Unknown option: ${arg}`);
     else positional.push(arg);
   }
@@ -169,11 +199,12 @@ async function main() {
   if (command === 'probe') result = await probeDesktop();
   else if (command === 'list') result = await listSessions(opts);
   else if (command === 'inspect') result = await inspectSession(positional[0]);
-  else throw new WorkBuddySessionError('INVALID_ARGUMENT', 'Usage: workbuddy-session.mjs <probe|list|inspect> ...');
+  else if (command === 'prepare-workspace') result = await prepareWorkBuddyWorkspace(opts);
+  else throw new WorkBuddySessionError('INVALID_ARGUMENT', 'Usage: workbuddy-session.mjs <probe|list|inspect|prepare-workspace> ...');
   console.log(JSON.stringify(result, null, 2));
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   main().catch(error => {
     const safe = error instanceof WorkBuddySessionError
       ? { code: error.code, message: error.message }

@@ -40,11 +40,18 @@ function syntheticCtx() {
     },
     agents: {
       get: id => liveAgents.get(id),
-      create: async ({ sessionId, meta }) => {
+      create: async ({ sessionId, meta, agentOptions }) => {
         const agent = makeAgent(sessionId);
         liveAgents.set(sessionId, agent);
         persisted.set(sessionId, { header: { id: sessionId, title: '', cwd: meta.cwd, updatedAt: Date.now() }, title: '', updatedAt: Date.now() });
-        events.push({ op: 'create', id: sessionId, cwd: meta.cwd });
+        events.push({
+          op: 'create',
+          id: sessionId,
+          cwd: meta.cwd,
+          provider: agentOptions?.provider,
+          model: agentOptions?.model,
+          reasoningEffort: agentOptions?.reasoningEffort,
+        });
         return { agent };
       },
       resume: async ({ resumeSessionId }) => {
@@ -65,7 +72,9 @@ function syntheticCtx() {
 test('dsh-session-bridge enforces 0600 socket permissions, write gate, top-level filtering, and end-to-end NDJSON RPC', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-bridge-test-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const socketPath = join(dir, 'bridge.sock');
+  const socketPath = process.platform === 'win32'
+    ? `\\\\.\\pipe\\dsh-bridge-test-${process.pid}-${Date.now()}`
+    : join(dir, 'bridge.sock');
   const { ctx } = syntheticCtx();
   const readonlyBridge = await startBridgeServer(ctx, { socketPath, allowWrites: false });
   t.after(() => readonlyBridge.close());
@@ -100,9 +109,21 @@ test('dsh-session-bridge enforces 0600 socket permissions, write gate, top-level
   const writableBridge = await startBridgeServer(writeCtx, { socketPath, allowWrites: true });
   t.after(() => writableBridge.close());
 
-  const created = await dispatch(['create', '--cwd', dir, '--socket', socketPath]);
+  const newSpace = join(dir, 'dsh-new-space');
+  const created = await dispatch([
+    'create', '--cwd', newSpace, '--workspace-mode', 'create_dir', '--init-git',
+    '--provider', 'synthetic-provider', '--model', 'synthetic-model', '--reasoning-effort', 'high', '--socket', socketPath,
+  ]);
   assert.equal(created.status, 'created');
   assert.match(created.uri, /^dsh:\/\/session-/);
+  assert.equal(created.workspace_created, true);
+  assert.equal(created.is_git_repo, true);
+  assert.equal(created.provider, 'synthetic-provider');
+  assert.equal(created.model, 'synthetic-model');
+  assert.equal(created.reasoning_effort, 'high');
+  assert.equal(events[0].model, 'synthetic-model');
+  assert.equal(events[0].provider, 'synthetic-provider');
+  assert.equal(events[0].reasoningEffort, 'high');
 
   const sentCold = await dispatch([
     'send', 'dsh://dsh-cold-2', '--message', 'Wake cold session',

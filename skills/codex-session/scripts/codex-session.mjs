@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
+import { prepareWorkspace } from '../../../src/workspace.js';
+import { SessionError } from '../../../src/rpc.js';
 
 const execute = promisify(execFile);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -63,6 +65,20 @@ async function querySqlite(dbPath, sql, { run = runCommand, exists = existsSync 
 
 export function defaultCodexHome() {
   return process.env.CODEX_HOME || join(homedir(), '.codex');
+}
+
+export function resolveCodexBin({ codexHome = defaultCodexHome(), platform = process.platform, env = process.env, exists = existsSync } = {}) {
+  if (env.CODEX_BIN?.trim()) return env.CODEX_BIN.trim();
+  if (platform === 'win32') {
+    const candidates = [
+      join(codexHome, '.sandbox-bin', 'codex.exe'),
+      join(codexHome, 'plugins', '.plugin-appserver', 'codex.exe'),
+    ];
+    for (const candidate of candidates) {
+      if (exists(candidate)) return candidate;
+    }
+  }
+  return 'codex';
 }
 
 export async function listThreads({
@@ -137,7 +153,8 @@ export async function queueMessage(input, {
   }
   const fullMessage = `${message}${formatCallbackHint(replyTo)}`;
   const args = ['queue', '--thread', threadId, '--message', fullMessage, ...(resume ? ['--resume'] : [])];
-  const { stdout = '', stderr = '' } = await run('codex', args, 15000);
+  const codexBin = run === runCommand ? resolveCodexBin({ codexHome, exists }) : 'codex';
+  const { stdout = '', stderr = '' } = await run(codexBin, args, 15000);
   const combined = `${stdout}\n${stderr}`;
   const queuedMatch = combined.match(/Queued message\s+([0-9a-f-]{36})\s+for thread/i);
   const daemonWarning = /could not resume thread/i.test(combined);
@@ -155,23 +172,93 @@ export async function queueMessage(input, {
   };
 }
 
+function normalizeModel(model) {
+  if (model === undefined) return undefined;
+  if (typeof model !== 'string' || model.trim().length === 0 || model.length > 200 || /[\x00-\x1f\x7f]/.test(model)) {
+    throw new CodexSessionError('INVALID_ARGUMENT', 'model must be 1-200 printable characters.');
+  }
+  return model.trim();
+}
+
+async function prepareCodexWorkspace(opts, workspacePrep = prepareWorkspace) {
+  try {
+    return await workspacePrep({
+      workspace_path: opts.cwd,
+      workspace_mode: opts.workspaceMode ?? 'existing',
+      git_repo_path: opts.gitRepo,
+      branch: opts.branch,
+      init_git: Boolean(opts.initGit),
+    });
+  } catch (error) {
+    if (error instanceof SessionError) throw new CodexSessionError(error.code, error.message);
+    throw error;
+  }
+}
+
+export async function createThread({
+  cwd, workspaceMode = 'existing', gitRepo, branch, initGit = false,
+  message, model, replyTo, timeoutMs = 120000,
+  codexHome = defaultCodexHome(), run = runCommand, exists = existsSync, workspacePrep = prepareWorkspace,
+} = {}) {
+  if (typeof message !== 'string' || message.trim().length === 0 || message.length > 100000 || message.includes('\0')) {
+    throw new CodexSessionError('INVALID_ARGUMENT', 'message must contain 1 to 100000 non-empty characters without NUL.');
+  }
+  const safeModel = normalizeModel(model);
+  const workspace = await prepareCodexWorkspace({ cwd, workspaceMode, gitRepo, branch, initGit }, workspacePrep);
+  const fullMessage = `${message}${formatCallbackHint(replyTo)}`;
+  const args = [
+    'exec',
+    '--cd', workspace.workspace_path,
+    ...(!workspace.is_git_repo ? ['--skip-git-repo-check'] : []),
+    ...(safeModel ? ['--model', safeModel] : []),
+    fullMessage,
+  ];
+  const codexBin = run === runCommand ? resolveCodexBin({ codexHome, exists }) : 'codex';
+  const { stdout = '' } = await run(codexBin, args, timeoutMs);
+  let threadId = null;
+  try {
+    const listed = await listThreads({ limit: 5, cwd: workspace.workspace_path, codexHome, run, exists });
+    threadId = listed.threads[0]?.thread_id ?? null;
+  } catch {
+    threadId = null;
+  }
+  return {
+    status: 'completed',
+    thread_id: threadId,
+    uri: threadId ? `codex://threads/${threadId}` : null,
+    cwd: workspace.workspace_path,
+    workspace_uri: workspace.workspace_uri,
+    workspace_mode: workspace.workspace_mode,
+    workspace_created: workspace.workspace_created,
+    is_git_repo: workspace.is_git_repo,
+    git_branch: workspace.git_branch,
+    model: safeModel ?? null,
+    output: stdout.trim(),
+    retry_allowed: false,
+  };
+}
+
 export async function resumeThread(input, {
-  message, replyTo, timeoutMs = 120000, codexHome = defaultCodexHome(), run = runCommand, exists = existsSync,
+  message, model, replyTo, timeoutMs = 120000, codexHome = defaultCodexHome(), run = runCommand, exists = existsSync,
 } = {}) {
   const threadId = normalizeThreadId(input);
   if (typeof message !== 'string' || message.trim().length === 0 || message.length > 100000 || message.includes('\0')) {
     throw new CodexSessionError('INVALID_ARGUMENT', 'message must contain 1 to 100000 non-empty characters without NUL.');
   }
+  const safeModel = normalizeModel(model);
   const target = await inspectThread(threadId, { codexHome, run, exists });
   if (!target.top_level || target.archived) {
     throw new CodexSessionError('INVALID_ARGUMENT', 'Resume only an active top-level Codex thread.');
   }
   const fullMessage = `${message}${formatCallbackHint(replyTo)}`;
-  const { stdout = '' } = await run('codex', ['exec', 'resume', threadId, fullMessage], timeoutMs);
+  const args = ['exec', ...(safeModel ? ['--model', safeModel] : []), 'resume', threadId, fullMessage];
+  const codexBin = run === runCommand ? resolveCodexBin({ codexHome, exists }) : 'codex';
+  const { stdout = '' } = await run(codexBin, args, timeoutMs);
   return {
     status: 'completed',
     thread_id: threadId,
     uri: `codex://threads/${threadId}`,
+    model: safeModel ?? target.model ?? null,
     output: stdout.trim(),
     retry_allowed: false,
   };
@@ -186,8 +273,13 @@ export function parseCli(argv) {
     if (arg === '--include-archived') opts.includeArchived = true;
     else if (arg === '--no-resume') opts.resume = false;
     else if (arg === '--resume') opts.resume = true;
+    else if (arg === '--init-git') opts.initGit = true;
     else if (arg === '--limit') opts.limit = Number(rest[++i]);
     else if (arg === '--cwd') opts.cwd = rest[++i];
+    else if (arg === '--workspace-mode') opts.workspaceMode = rest[++i];
+    else if (arg === '--git-repo') opts.gitRepo = rest[++i];
+    else if (arg === '--branch') opts.branch = rest[++i];
+    else if (arg === '--model') opts.model = rest[++i];
     else if (arg === '--message') opts.message = rest[++i];
     else if (arg === '--reply-to') opts.replyTo = rest[++i];
     else if (arg.startsWith('--')) throw new CodexSessionError('INVALID_ARGUMENT', `Unknown option: ${arg}`);
@@ -201,13 +293,14 @@ async function main() {
   let result;
   if (command === 'list') result = await listThreads(opts);
   else if (command === 'inspect') result = await inspectThread(positional[0]);
+  else if (command === 'create') result = await createThread(opts);
   else if (command === 'send') result = await queueMessage(positional[0], opts);
   else if (command === 'resume') result = await resumeThread(positional[0], opts);
-  else throw new CodexSessionError('INVALID_ARGUMENT', 'Usage: codex-session.mjs <list|inspect|send|resume> ...');
+  else throw new CodexSessionError('INVALID_ARGUMENT', 'Usage: codex-session.mjs <list|inspect|create|send|resume> ...');
   console.log(JSON.stringify(result, null, 2));
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   main().catch(error => {
     const safe = error instanceof CodexSessionError
       ? { code: error.code, message: error.message }

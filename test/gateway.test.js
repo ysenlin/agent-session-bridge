@@ -17,6 +17,12 @@ function syntheticDrivers({ allowWrites = true } = {}) {
       antigravity: {
         list: async () => ({ desktop_version: '2.36.0', total: 1, sessions: [{ session_id: 'agy-1', title: 'Remote Agy' }] }),
         inspect: async ({ session_id }) => ({ session_id, title: 'Remote Agy', top_level: true }),
+        projects: async () => ({ scope: 'all_local_projects', projects: [{ project_id: 'proj-1', name: 'Remote Project', archived: false, workspace_uris: ['file:///tmp/proj-1'] }] }),
+        create_project: async params => {
+          if (!allowWrites) throw new SessionError('WRITES_DISABLED', 'Writes disabled.');
+          return { status: 'created', project_id: 'proj-new-1', name: params.name, workspace_path: params.workspace_path, workspace_mode: params.workspace_mode ?? 'existing' };
+        },
+        models: async () => ({ desktop_version: '2.36.0', default_model_id: 'synthetic-default', total: 1, models: [{ model_id: 'synthetic-default', label: 'Default', is_default: true }] }),
         create: async ({ title }) => {
           if (!allowWrites) throw new SessionError('WRITES_DISABLED', 'Writes disabled.');
           return { status: 'created', session_id: 'agy-new-1', title };
@@ -24,8 +30,9 @@ function syntheticDrivers({ allowWrites = true } = {}) {
         send: async params => {
           if (!allowWrites) throw new SessionError('WRITES_DISABLED', 'Writes disabled.');
           sent.push(params);
-          return { status: 'accepted', session_id: params.session_id, delivery: params.delivery ?? 'when_idle' };
+          return { status: 'accepted', session_id: params.session_id, model: params.model ?? 'synthetic-default', delivery: params.delivery ?? 'when_idle' };
         },
+        reply: async params => ({ status: 'completed', session_id: params.session_id, from_step: params.from_step, responses: [{ text: 'done', complete: true }] }),
         stop: async ({ session_id }) => {
           if (!allowWrites) throw new SessionError('WRITES_DISABLED', 'Writes disabled.');
           return { status: 'stop_requested', session_id };
@@ -143,15 +150,47 @@ test('end-to-end gateway pairing, 0600 persistence, HMAC RPC routing, replay pro
   const inspected = await dispatch(['inspect', 'agent://win-dev/antigravity/agy-1', '--state-dir', macState]);
   assert.equal(inspected.session_id, 'agy-1');
 
+  const projects = await dispatch(['projects', 'win-dev', 'antigravity', '--state-dir', macState]);
+  assert.equal(projects.scope, 'all_local_projects');
+  assert.equal(projects.projects[0].project_id, 'proj-1');
+
+  const createdProj = await dispatch([
+    'create-project', 'win-dev', 'antigravity',
+    '--name', 'New Remote Space',
+    '--cwd', '/tmp/remote-space',
+    '--workspace-mode', 'create_dir',
+    '--state-dir', macState,
+  ]);
+  assert.equal(createdProj.status, 'created');
+  assert.equal(createdProj.project_id, 'proj-new-1');
+  assert.equal(createdProj.workspace_mode, 'create_dir');
+
+  const models = await dispatch(['models', 'win-dev', 'antigravity', '--state-dir', macState]);
+  assert.equal(models.default_model_id, 'synthetic-default');
+  assert.equal(models.total, 1);
+
   const sentRes = await dispatch([
     'send', 'agent://win-dev/antigravity/agy-1',
     '--message', 'Cross-machine ping',
+    '--model', 'synthetic-pro',
+    '--no-allow-tools',
     '--reply-to', 'agent://mac-pro/antigravity/mac-1',
     '--state-dir', macState,
   ]);
   assert.equal(sentRes.status, 'accepted');
   assert.equal(sent.length, 1);
   assert.equal(sent[0].reply_to, 'agent://mac-pro/antigravity/mac-1');
+  assert.equal(sent[0].model, 'synthetic-pro');
+  assert.equal(sent[0].allow_tools, false);
+
+  const replied = await dispatch([
+    'reply', 'agent://win-dev/antigravity/agy-1',
+    '--from-step', '2',
+    '--message-sha256', 'a'.repeat(64),
+    '--state-dir', macState,
+  ]);
+  assert.equal(replied.status, 'completed');
+  assert.equal(replied.responses[0].text, 'done');
 
   // Unauthenticated direct POST to /rpc fails closed
   const unauth = await rawHttpPost(winGw.url, '/rpc', JSON.stringify({ runtime: 'antigravity', method: 'list' }));

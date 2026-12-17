@@ -7,8 +7,10 @@ import { join } from 'node:path';
 import {
   normalizeThreadId,
   formatCallbackHint,
+  resolveCodexBin,
   listThreads,
   inspectThread,
+  createThread,
   queueMessage,
   resumeThread,
   parseCli,
@@ -120,9 +122,47 @@ test('queues messages with callback hints and refuses archived or child threads'
   assert.equal(codexCall.args[0], 'queue');
   assert.match(codexCall.args[4], /antigravity_send_message/);
 
-  const resumed = await resumeThread(ACTIVE_ID, { message: 'Sync ping', codexHome, run });
+  const resumed = await resumeThread(ACTIVE_ID, { message: 'Sync ping', model: 'gpt-5-codex', codexHome, run });
   assert.equal(resumed.status, 'completed');
+  assert.equal(resumed.model, 'gpt-5-codex');
   assert.equal(resumed.output, 'synthetic resume output');
+  const resumeCall = calls.findLast(c => c.program === 'codex' && c.args[0] === 'exec');
+  assert.deepEqual(resumeCall.args.slice(0, 4), ['exec', '--model', 'gpt-5-codex', 'resume']);
+
+  const newDir = join(codexHome, 'new-codex-space');
+  const created = await createThread({
+    cwd: newDir,
+    workspaceMode: 'create_dir',
+    initGit: true,
+    model: 'gpt-5-codex',
+    message: 'Bootstrap task',
+    codexHome,
+    run,
+  });
+  assert.equal(created.status, 'completed');
+  assert.equal(created.workspace_created, true);
+  assert.equal(created.is_git_repo, true);
+  assert.equal(created.model, 'gpt-5-codex');
+  const createCall = calls.findLast(c => c.program === 'codex' && c.args[0] === 'exec');
+  assert.deepEqual(createCall.args.slice(0, 5), ['exec', '--cd', created.cwd, '--model', 'gpt-5-codex']);
+
+  const plainDir = join(codexHome, 'plain-codex-space');
+  const createdPlain = await createThread({
+    cwd: plainDir,
+    workspaceMode: 'create_dir',
+    message: 'Non-git task',
+    codexHome,
+    run,
+  });
+  assert.equal(createdPlain.is_git_repo, false);
+  const plainCall = calls.findLast(c => c.program === 'codex' && c.args[0] === 'exec');
+  assert.deepEqual(plainCall.args.slice(0, 4), ['exec', '--cd', createdPlain.cwd, '--skip-git-repo-check']);
+
+  assert.equal(
+    resolveCodexBin({ codexHome: 'C:\\Users\\dev\\.codex', platform: 'win32', env: {}, exists: p => p.endsWith('.sandbox-bin\\codex.exe') }),
+    join('C:\\Users\\dev\\.codex', '.sandbox-bin', 'codex.exe'),
+  );
+  assert.equal(resolveCodexBin({ env: { CODEX_BIN: '/custom/codex' } }), '/custom/codex');
 
   await assert.rejects(queueMessage(ARCHIVED_ID, { message: 'No', codexHome, run }), { code: 'INVALID_ARGUMENT' });
   await assert.rejects(queueMessage(CHILD_ID, { message: 'No', codexHome, run }), { code: 'INVALID_ARGUMENT' });

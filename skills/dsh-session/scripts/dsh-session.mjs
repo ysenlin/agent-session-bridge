@@ -1,9 +1,12 @@
 #!/usr/bin/env node
 import { randomUUID } from 'node:crypto';
+import { realpathSync } from 'node:fs';
 import net from 'node:net';
 import { homedir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { prepareWorkspace } from '../../../src/workspace.js';
+import { SessionError } from '../../../src/rpc.js';
 
 const ID = /^[a-zA-Z0-9._:-]{1,200}$/;
 const SAFE_URI = /^[a-z][a-z0-9+.-]*:\/\/[a-zA-Z0-9._:/-]{1,256}$/;
@@ -92,8 +95,16 @@ export function parseCli(argv) {
   for (let i = 0; i < rest.length; i++) {
     const arg = rest[i];
     if (arg === '--keep-inbox') opts.keepInbox = true;
+    else if (arg === '--init-git') opts.initGit = true;
     else if (arg === '--limit') opts.limit = Number(rest[++i]);
     else if (arg === '--cwd') opts.cwd = rest[++i];
+    else if (arg === '--workspace-mode') opts.workspaceMode = rest[++i];
+    else if (arg === '--git-repo') opts.gitRepo = rest[++i];
+    else if (arg === '--branch') opts.branch = rest[++i];
+    else if (arg === '--provider') opts.provider = rest[++i];
+    else if (arg === '--model') opts.model = rest[++i];
+    else if (arg === '--reasoning-effort') opts.reasoningEffort = rest[++i];
+    else if (arg === '--preset') opts.preset = rest[++i];
     else if (arg === '--message') opts.message = rest[++i];
     else if (arg === '--delivery') opts.delivery = rest[++i];
     else if (arg === '--reply-to') opts.replyTo = rest[++i];
@@ -112,7 +123,38 @@ export async function dispatch(argv) {
   if (command === 'inspect') return callBridge('inspect', { session_id: normalizeSessionId(positional[0]) }, conn);
   if (command === 'create') {
     if (typeof opts.cwd !== 'string' || !opts.cwd.trim()) throw new DshClientError('INVALID_ARGUMENT', '--cwd is required.');
-    return callBridge('create', { cwd: opts.cwd }, conn);
+    let workspace = null;
+    if (opts.workspaceMode !== undefined || opts.gitRepo !== undefined || opts.branch !== undefined || opts.initGit) {
+      try {
+        workspace = await prepareWorkspace({
+          workspace_path: opts.cwd,
+          workspace_mode: opts.workspaceMode ?? 'existing',
+          git_repo_path: opts.gitRepo,
+          branch: opts.branch,
+          init_git: Boolean(opts.initGit),
+        });
+      } catch (error) {
+        if (error instanceof SessionError) throw new DshClientError(error.code, error.message);
+        throw error;
+      }
+    }
+    const created = await callBridge('create', {
+      cwd: workspace ? workspace.workspace_path : opts.cwd,
+      ...(opts.provider !== undefined ? { provider: opts.provider } : {}),
+      ...(opts.model !== undefined ? { model: opts.model } : {}),
+      ...(opts.reasoningEffort !== undefined ? { reasoning_effort: opts.reasoningEffort } : {}),
+      ...(opts.preset !== undefined ? { preset: opts.preset } : {}),
+    }, conn);
+    return workspace
+      ? {
+        ...created,
+        workspace_uri: workspace.workspace_uri,
+        workspace_mode: workspace.workspace_mode,
+        workspace_created: workspace.workspace_created,
+        is_git_repo: workspace.is_git_repo,
+        git_branch: workspace.git_branch,
+      }
+      : created;
   }
   if (command === 'send') {
     const sessionId = normalizeSessionId(positional[0]);
@@ -126,7 +168,7 @@ export async function dispatch(argv) {
   throw new DshClientError('INVALID_ARGUMENT', 'Usage: dsh-session.mjs <ping|list|inspect|create|send|stop> ...');
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   dispatch(process.argv.slice(2))
     .then(result => console.log(JSON.stringify(result, null, 2)))
     .catch(error => {

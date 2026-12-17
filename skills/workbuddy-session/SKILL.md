@@ -24,6 +24,10 @@ node "<SKILL_DIR>/scripts/workbuddy-session.mjs" list --limit 20
 
 # 检查指定会话详情
 node "<SKILL_DIR>/scripts/workbuddy-session.mjs" inspect workbuddy://chat/<SESSION_ID>
+
+# 准备隔离的任务工作空间（目录或 git worktree；受限于 5.11.3 无入站建聊 API，准备完成后在桌面端打开目录或由 WorkBuddy 出站 MCP 委派）
+node "<SKILL_DIR>/scripts/workbuddy-session.mjs" prepare-workspace \
+  --cwd /path/to/new-space --workspace-mode create_dir --init-git
 ```
 
 ## 让 WorkBuddy 主动呼叫 Antigravity / Codex

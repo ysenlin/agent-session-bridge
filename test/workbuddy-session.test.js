@@ -10,6 +10,7 @@ import {
   probeDesktop,
   listSessions,
   inspectSession,
+  prepareWorkBuddyWorkspace,
   parseCli,
 } from '../skills/workbuddy-session/scripts/workbuddy-session.mjs';
 
@@ -86,4 +87,12 @@ test('lists and inspects WorkBuddy sessions using readonly SQLite', async t => {
     positional: [],
     opts: { limit: 5, includeDeleted: true },
   });
+
+  const preparedDir = join(home, 'wb-new-space');
+  const prepared = await prepareWorkBuddyWorkspace({ cwd: preparedDir, workspaceMode: 'create_dir', initGit: true });
+  assert.equal(prepared.status, 'prepared');
+  assert.equal(prepared.workspace_created, true);
+  assert.equal(prepared.is_git_repo, true);
+  assert.equal(prepared.inbound_session_create_supported, false);
+  assert.equal(prepared.outbound_mcp_supported, true);
 });

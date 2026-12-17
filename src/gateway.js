@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 import { randomUUID } from 'node:crypto';
+import { realpathSync } from 'node:fs';
 import http from 'node:http';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { SessionAdapter, safeError } from './sessions.js';
 import { object, SessionError } from './rpc.js';
+import { prepareWorkspace } from './workspace.js';
 import {
   defaultGatewayStateDir,
   GatewayAuthError,
@@ -15,9 +17,9 @@ import {
   verifySignedRequest,
   writeSecureJson,
 } from './gateway-auth.js';
-import { listThreads as codexList, inspectThread as codexInspect, queueMessage as codexSend, resumeThread as codexResume, CodexSessionError } from '../skills/codex-session/scripts/codex-session.mjs';
+import { listThreads as codexList, inspectThread as codexInspect, createThread as codexCreate, queueMessage as codexSend, resumeThread as codexResume, CodexSessionError } from '../skills/codex-session/scripts/codex-session.mjs';
 import { callBridge as dshCall, normalizeSessionId as dshNormalize, formatCallbackHint as dshCallbackHint, DshClientError } from '../skills/dsh-session/scripts/dsh-session.mjs';
-import { probeDesktop as wbProbe, listSessions as wbList, inspectSession as wbInspect, WorkBuddySessionError } from '../skills/workbuddy-session/scripts/workbuddy-session.mjs';
+import { probeDesktop as wbProbe, listSessions as wbList, inspectSession as wbInspect, prepareWorkBuddyWorkspace as wbPrepareWorkspace, WorkBuddySessionError } from '../skills/workbuddy-session/scripts/workbuddy-session.mjs';
 
 const MAX_BODY_BYTES = 256 * 1024;
 const SAFE_HOST_NAME = /^[a-zA-Z0-9._-]{1,64}$/;
@@ -74,7 +76,27 @@ export function createDefaultDrivers({ allowWrites = false } = {}) {
     antigravity: {
       list: params => antigravity.list(params),
       inspect: params => antigravity.get({ session_id: params.session_id, include_runtime: Boolean(params.include_runtime) }),
-      create: params => antigravity.create({ request_id: params.request_id || randomUUID(), title: params.title, ...(params.workspace_path ? { workspace_path: params.workspace_path } : {}), ...(params.project_id ? { project_id: params.project_id } : {}) }),
+      projects: params => antigravity.projects(params?.ids ? { ids: params.ids } : {}),
+      create_project: params => antigravity.createProject({
+        request_id: params.request_id || randomUUID(),
+        name: params.name,
+        workspace_path: params.workspace_path,
+        ...(params.workspace_mode !== undefined ? { workspace_mode: params.workspace_mode } : {}),
+        ...(params.git_repo_path !== undefined ? { git_repo_path: params.git_repo_path } : {}),
+        ...(params.branch !== undefined ? { branch: params.branch } : {}),
+        ...(params.init_git !== undefined ? { init_git: params.init_git } : {}),
+      }),
+      models: () => antigravity.models(),
+      create: params => antigravity.create({
+        request_id: params.request_id || randomUUID(),
+        title: params.title,
+        ...(params.workspace_path ? { workspace_path: params.workspace_path } : {}),
+        ...(params.project_id ? { project_id: params.project_id } : {}),
+        ...(params.workspace_mode !== undefined ? { workspace_mode: params.workspace_mode } : {}),
+        ...(params.git_repo_path !== undefined ? { git_repo_path: params.git_repo_path } : {}),
+        ...(params.branch !== undefined ? { branch: params.branch } : {}),
+        ...(params.init_git !== undefined ? { init_git: params.init_git } : {}),
+      }),
       send: params => {
         const message = `${params.message ?? ''}${formatCrossMachineCallback(params.reply_to)}`;
         return antigravity.send({
@@ -92,6 +114,19 @@ export function createDefaultDrivers({ allowWrites = false } = {}) {
     codex: {
       list: params => codexList({ limit: params.limit, includeArchived: Boolean(params.include_archived), cwd: params.cwd }),
       inspect: params => codexInspect(params.session_id),
+      create: params => {
+        requireWrites();
+        const message = `${params.message ?? ''}${formatCrossMachineCallback(params.reply_to)}`;
+        return codexCreate({
+          cwd: params.cwd,
+          workspaceMode: params.workspace_mode,
+          gitRepo: params.git_repo_path,
+          branch: params.branch,
+          initGit: Boolean(params.init_git),
+          message,
+          model: params.model,
+        });
+      },
       send: params => {
         requireWrites();
         const message = `${params.message ?? ''}${formatCrossMachineCallback(params.reply_to)}`;
@@ -100,14 +135,43 @@ export function createDefaultDrivers({ allowWrites = false } = {}) {
       resume: params => {
         requireWrites();
         const message = `${params.message ?? ''}${formatCrossMachineCallback(params.reply_to)}`;
-        return codexResume(params.session_id, { message });
+        return codexResume(params.session_id, { message, model: params.model });
       },
     },
     dsh: {
       ping: () => dshCall('ping', {}),
       list: params => dshCall('list', { ...(params.limit !== undefined ? { limit: params.limit } : {}), ...(params.cwd ? { cwd: params.cwd } : {}) }),
       inspect: params => dshCall('inspect', { session_id: dshNormalize(params.session_id) }),
-      create: params => { requireWrites(); return dshCall('create', { cwd: params.cwd }); },
+      create: async params => {
+        requireWrites();
+        let workspace = null;
+        if (params.workspace_mode !== undefined || params.git_repo_path !== undefined || params.branch !== undefined || params.init_git) {
+          workspace = await prepareWorkspace({
+            workspace_path: params.cwd,
+            workspace_mode: params.workspace_mode ?? 'existing',
+            git_repo_path: params.git_repo_path,
+            branch: params.branch,
+            init_git: Boolean(params.init_git),
+          });
+        }
+        const created = await dshCall('create', {
+          cwd: workspace ? workspace.workspace_path : params.cwd,
+          ...(params.provider !== undefined ? { provider: params.provider } : {}),
+          ...(params.model !== undefined ? { model: params.model } : {}),
+          ...(params.reasoning_effort !== undefined ? { reasoning_effort: params.reasoning_effort } : {}),
+          ...(params.preset !== undefined ? { preset: params.preset } : {}),
+        });
+        return workspace
+          ? {
+            ...created,
+            workspace_uri: workspace.workspace_uri,
+            workspace_mode: workspace.workspace_mode,
+            workspace_created: workspace.workspace_created,
+            is_git_repo: workspace.is_git_repo,
+            git_branch: workspace.git_branch,
+          }
+          : created;
+      },
       send: params => {
         requireWrites();
         const suffix = params.reply_to
@@ -121,6 +185,16 @@ export function createDefaultDrivers({ allowWrites = false } = {}) {
       probe: () => wbProbe(),
       list: params => wbList({ limit: params.limit, includeDeleted: Boolean(params.include_deleted), cwd: params.cwd }),
       inspect: params => wbInspect(params.session_id),
+      prepare_workspace: params => {
+        requireWrites();
+        return wbPrepareWorkspace({
+          cwd: params.cwd,
+          workspaceMode: params.workspace_mode,
+          gitRepo: params.git_repo_path,
+          branch: params.branch,
+          initGit: Boolean(params.init_git),
+        });
+      },
     },
   };
 }
@@ -249,7 +323,7 @@ export function parseGatewayArgs(argv) {
   return opts;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   try {
     const opts = parseGatewayArgs(process.argv.slice(2));
     const gw = await startGateway(opts);

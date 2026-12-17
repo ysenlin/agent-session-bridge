@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { realpathSync } from 'node:fs';
 import http from 'node:http';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
@@ -197,13 +198,31 @@ export function parseCli(argv) {
     const arg = rest[i];
     if (arg === '--runtime') opts.includeRuntime = true;
     else if (arg === '--include-archived') opts.includeArchived = true;
+    else if (arg === '--init-git') opts.initGit = true;
+    else if (arg === '--no-allow-tools') opts.allowTools = false;
+    else if (arg === '--allow-tools') {
+      const next = rest[i + 1];
+      if (next === 'true' || next === 'false') { opts.allowTools = next === 'true'; i++; }
+      else opts.allowTools = true;
+    }
     else if (arg === '--code') opts.code = rest[++i];
     else if (arg === '--label') opts.label = rest[++i];
     else if (arg === '--state-dir') opts.stateDir = rest[++i];
     else if (arg === '--limit') opts.limit = Number(rest[++i]);
     else if (arg === '--cwd') opts.cwd = rest[++i];
+    else if (arg === '--workspace-mode') opts.workspaceMode = rest[++i];
+    else if (arg === '--git-repo') opts.gitRepo = rest[++i];
+    else if (arg === '--branch') opts.branch = rest[++i];
+    else if (arg === '--name') opts.name = rest[++i];
     else if (arg === '--title') opts.title = rest[++i];
     else if (arg === '--project-id') opts.projectId = rest[++i];
+    else if (arg === '--request-id') opts.requestId = rest[++i];
+    else if (arg === '--model') opts.model = rest[++i];
+    else if (arg === '--provider') opts.provider = rest[++i];
+    else if (arg === '--reasoning-effort') opts.reasoningEffort = rest[++i];
+    else if (arg === '--preset') opts.preset = rest[++i];
+    else if (arg === '--from-step') opts.fromStep = Number(rest[++i]);
+    else if (arg === '--message-sha256') opts.messageSha256 = rest[++i];
     else if (arg === '--message') opts.message = rest[++i];
     else if (arg === '--delivery') opts.delivery = rest[++i];
     else if (arg === '--reply-to') opts.replyTo = rest[++i];
@@ -238,35 +257,97 @@ export async function dispatch(argv) {
     }, ctx);
     return { host, runtime, federated_uri: `agent://${host}/${runtime}/${session_id}`, ...res.result };
   }
+  if (command === 'projects') {
+    const alias = assertAlias(positional[0]);
+    const runtime = assertRuntime(positional[1]);
+    const res = await remoteRpc(alias, runtime, 'projects', {}, ctx);
+    return { host: alias, runtime, ...res.result };
+  }
+  if (command === 'create-project') {
+    const alias = assertAlias(positional[0]);
+    const runtime = assertRuntime(positional[1]);
+    const res = await remoteRpc(alias, runtime, 'create_project', {
+      ...(opts.requestId ? { request_id: opts.requestId } : {}),
+      name: opts.name,
+      workspace_path: opts.cwd,
+      ...(opts.workspaceMode !== undefined ? { workspace_mode: opts.workspaceMode } : {}),
+      ...(opts.gitRepo !== undefined ? { git_repo_path: opts.gitRepo } : {}),
+      ...(opts.branch !== undefined ? { branch: opts.branch } : {}),
+      ...(opts.initGit ? { init_git: true } : {}),
+    }, ctx);
+    return { host: alias, runtime, ...res.result };
+  }
+  if (command === 'models') {
+    const alias = assertAlias(positional[0]);
+    const runtime = assertRuntime(positional[1]);
+    const res = await remoteRpc(alias, runtime, 'models', {}, ctx);
+    return { host: alias, runtime, ...res.result };
+  }
   if (command === 'create') {
     const alias = assertAlias(positional[0]);
     const runtime = assertRuntime(positional[1]);
     const params = runtime === 'antigravity'
-      ? { title: opts.title, ...(opts.cwd ? { workspace_path: opts.cwd } : {}), ...(opts.projectId ? { project_id: opts.projectId } : {}) }
-      : { cwd: opts.cwd };
+      ? {
+        ...(opts.requestId ? { request_id: opts.requestId } : {}),
+        title: opts.title,
+        ...(opts.cwd ? { workspace_path: opts.cwd } : {}),
+        ...(opts.projectId ? { project_id: opts.projectId } : {}),
+        ...(opts.workspaceMode !== undefined ? { workspace_mode: opts.workspaceMode } : {}),
+        ...(opts.gitRepo !== undefined ? { git_repo_path: opts.gitRepo } : {}),
+        ...(opts.branch !== undefined ? { branch: opts.branch } : {}),
+        ...(opts.initGit ? { init_git: true } : {}),
+      }
+      : {
+        cwd: opts.cwd,
+        ...(opts.workspaceMode !== undefined ? { workspace_mode: opts.workspaceMode } : {}),
+        ...(opts.gitRepo !== undefined ? { git_repo_path: opts.gitRepo } : {}),
+        ...(opts.branch !== undefined ? { branch: opts.branch } : {}),
+        ...(opts.initGit ? { init_git: true } : {}),
+        ...(opts.provider !== undefined ? { provider: opts.provider } : {}),
+        ...(opts.model !== undefined ? { model: opts.model } : {}),
+        ...(opts.reasoningEffort !== undefined ? { reasoning_effort: opts.reasoningEffort } : {}),
+        ...(opts.preset !== undefined ? { preset: opts.preset } : {}),
+        ...(opts.message !== undefined ? { message: opts.message } : {}),
+        ...(opts.replyTo !== undefined ? { reply_to: opts.replyTo } : {}),
+      };
     const res = await remoteRpc(alias, runtime, 'create', params, ctx);
-    const id = res.result?.session_id;
+    const id = res.result?.session_id || res.result?.thread_id;
     return { host: alias, runtime, ...(id ? { federated_uri: `agent://${alias}/${runtime}/${id}` } : {}), ...res.result };
   }
   if (command === 'send') {
     const { host, runtime, session_id } = parseAgentUri(positional[0]);
     const res = await remoteRpc(host, runtime, 'send', {
+      ...(opts.requestId ? { request_id: opts.requestId } : {}),
       session_id,
       message: opts.message,
+      ...(opts.model !== undefined ? { model: opts.model } : {}),
+      ...(opts.allowTools !== undefined ? { allow_tools: opts.allowTools } : {}),
       ...(opts.delivery ? { delivery: opts.delivery } : {}),
       ...(opts.replyTo ? { reply_to: opts.replyTo } : {}),
     }, ctx);
     return { host, runtime, federated_uri: `agent://${host}/${runtime}/${session_id}`, ...res.result };
   }
-  if (command === 'stop') {
+  if (command === 'reply') {
     const { host, runtime, session_id } = parseAgentUri(positional[0]);
-    const res = await remoteRpc(host, runtime, 'stop', { session_id }, ctx);
+    const res = await remoteRpc(host, runtime, 'reply', {
+      session_id,
+      from_step: opts.fromStep,
+      message_sha256: opts.messageSha256,
+    }, ctx);
     return { host, runtime, federated_uri: `agent://${host}/${runtime}/${session_id}`, ...res.result };
   }
-  throw new RemoteSessionError('INVALID_ARGUMENT', 'Usage: remote-session.mjs <status|pair|peers|health|list|inspect|create|send|stop> ...');
+  if (command === 'stop') {
+    const { host, runtime, session_id } = parseAgentUri(positional[0]);
+    const res = await remoteRpc(host, runtime, 'stop', {
+      ...(opts.requestId ? { request_id: opts.requestId } : {}),
+      session_id,
+    }, ctx);
+    return { host, runtime, federated_uri: `agent://${host}/${runtime}/${session_id}`, ...res.result };
+  }
+  throw new RemoteSessionError('INVALID_ARGUMENT', 'Usage: remote-session.mjs <status|pair|peers|health|projects|create-project|models|list|inspect|create|send|reply|stop> ...');
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   dispatch(process.argv.slice(2))
     .then(result => console.log(JSON.stringify(result, null, 2)))
     .catch(error => {

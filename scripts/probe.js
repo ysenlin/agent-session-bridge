@@ -9,6 +9,7 @@ try {
   const connection = await adapter.connect();
   const summaries = Object.values(await adapter.allSummaries(connection));
   const projects = await adapter.projects();
+  const models = await adapter.models();
   const client = new Client({ name: 'antigravity-readonly-probe', version: '0.1.0' });
   let mcpTools; let mcpTotal;
   try {
@@ -22,6 +23,7 @@ try {
   console.log(JSON.stringify({ desktop_version: connection.version, authentication: 'verified',
     summaries: summaries.length, top_level: summaries.filter(item => item.top_level).length,
     sidebar_candidates: summaries.filter(item => item.sidebar_candidate).length,
-    referenced_projects_read: projects.projects.length, mcp_tools: mcpTools,
+    projects_scope: projects.scope, projects_read: projects.projects.length,
+    enabled_models: models.total, mcp_tools: mcpTools,
     mcp_list_total: mcpTotal, mutations: 0 }, null, 2));
 } catch (error) { console.error(JSON.stringify(safeError(error))); process.exitCode = 1; }

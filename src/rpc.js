@@ -3,7 +3,7 @@ import https from 'node:https';
 export const SERVICE = 'exa.language_server_pb.LanguageServerService';
 export const CONVERSATION_SERVICE = 'product.v1.ConversationService';
 const METHOD_SERVICES = new Map([
-  ...['GetAllCascadeTrajectories', 'ReadProjects', 'StartCascade',
+  ...['GetAllCascadeTrajectories', 'ListProjects', 'ReadProjects', 'CreateProject', 'StartCascade',
     'JetboxWriteSummary', 'UpdateConversationAnnotations', 'GetCascadeModelConfigData',
     'SendUserCascadeMessage', 'GetCascadeTrajectory', 'CancelCascadeInvocation'].map(method => [method, SERVICE]),
   ['ListConversations', CONVERSATION_SERVICE],

@@ -29,6 +29,14 @@ function assertId(value) {
   return value;
 }
 
+function optionalText(value, maxLen, fieldName) {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string' || value.trim().length === 0 || value.length > maxLen || /[\x00-\x1f\x7f]/.test(value)) {
+    throw new BridgeError('INVALID_ARGUMENT', `${fieldName} must be 1-${maxLen} printable characters.`);
+  }
+  return value.trim();
+}
+
 function isSubagentHeader(header) {
   const lineage = header?.lineage;
   if (!lineage || typeof lineage !== 'object') return false;
@@ -80,13 +88,14 @@ export function createBridgeHandlers(ctx, { allowWrites = false, createUserMessa
   const getAgentDefaultModel = () => ctx.get?.('agentDefaultModel') ?? ctx.agentDefaultModel;
   const getAgentPresets = () => ctx.get?.('agentPresets') ?? ctx.agentPresets;
 
-  function makeAgentOptions() {
+  function makeAgentOptions(overrides = {}) {
     const defaults = getAgentDefaultModel();
-    if (!defaults || typeof defaults.currentSelection !== 'function') return {};
+    const hasDefaults = Boolean(defaults && typeof defaults.currentSelection === 'function');
+    if (!hasDefaults && !overrides.provider && !overrides.model && !overrides.reasoningEffort) return {};
     return {
-      get provider() { return defaults.currentSelection()?.provider; },
-      get model() { return defaults.currentSelection()?.model; },
-      get reasoningEffort() { return defaults.currentSelection()?.reasoningEffort; },
+      get provider() { return overrides.provider ?? (hasDefaults ? defaults.currentSelection()?.provider : undefined); },
+      get model() { return overrides.model ?? (hasDefaults ? defaults.currentSelection()?.model : undefined); },
+      get reasoningEffort() { return overrides.reasoningEffort ?? (hasDefaults ? defaults.currentSelection()?.reasoningEffort : undefined); },
     };
   }
 
@@ -165,11 +174,16 @@ export function createBridgeHandlers(ctx, { allowWrites = false, createUserMessa
       if (!agents || typeof agents.create !== 'function') {
         throw new BridgeError('SERVICE_UNAVAILABLE', 'DSH agents.create service is unavailable.');
       }
+      const provider = optionalText(params.provider, 100, 'provider');
+      const model = optionalText(params.model, 200, 'model');
+      const reasoningEffort = optionalText(params.reasoning_effort, 64, 'reasoning_effort');
+      const preset = optionalText(params.preset, 100, 'preset');
       const sessionId = `session-${randomUUID()}`;
-      const composition = await composeAgent(params.preset);
+      const composition = await composeAgent(preset);
+      const agentOptions = makeAgentOptions({ provider, model, reasoningEffort });
       const created = await agents.create({
         sessionId,
-        agentOptions: makeAgentOptions(),
+        agentOptions,
         meta: {
           cwd: resolvedCwd,
           ...(composition.agentPreset === undefined ? {} : { agentPreset: composition.agentPreset }),
@@ -182,6 +196,10 @@ export function createBridgeHandlers(ctx, { allowWrites = false, createUserMessa
         session_id: id,
         uri: `dsh://${id}`,
         cwd: resolvedCwd,
+        ...(provider !== undefined ? { provider } : {}),
+        ...(model !== undefined ? { model } : {}),
+        ...(reasoningEffort !== undefined ? { reasoning_effort: reasoningEffort } : {}),
+        ...(preset !== undefined ? { preset } : {}),
         retry_allowed: false,
       };
     },
