@@ -314,14 +314,14 @@ export async function dispatch(argv) {
         ...(opts.message !== undefined ? { message: opts.message } : {}),
         ...(opts.replyTo !== undefined ? { reply_to: opts.replyTo } : {}),
       };
-    const callCtx = runtime === 'codex' && ctx.timeoutMs === undefined ? { ...ctx, timeoutMs: 120000 } : ctx;
+    const callCtx = runtime === 'codex' && ctx.timeoutMs === undefined ? { ...ctx, timeoutMs: 130000 } : ctx;
     const res = await remoteRpc(alias, runtime, 'create', params, callCtx);
     const id = res.result?.session_id || res.result?.thread_id;
     return { host: alias, runtime, ...(id ? { federated_uri: `agent://${alias}/${runtime}/${id}` } : {}), ...res.result };
   }
   if (command === 'resume') {
     const { host, runtime, session_id } = parseAgentUri(positional[0]);
-    const callCtx = ctx.timeoutMs === undefined ? { ...ctx, timeoutMs: 120000 } : ctx;
+    const callCtx = ctx.timeoutMs === undefined ? { ...ctx, timeoutMs: 130000 } : ctx;
     const res = await remoteRpc(host, runtime, 'resume', {
       session_id,
       message: opts.message,

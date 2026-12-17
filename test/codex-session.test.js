@@ -176,7 +176,7 @@ test('queues messages with callback hints and refuses archived or child threads'
       platform: 'win32',
       env: {},
       queryStoreLocation: () => '',
-      exists: p => p.endsWith('.sandbox-bin\\codex.exe'),
+      exists: p => p.endsWith(join('.sandbox-bin', 'codex.exe')),
     }),
     join('C:\\Users\\dev\\.codex', '.sandbox-bin', 'codex.exe'),
   );
