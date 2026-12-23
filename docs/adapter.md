@@ -7,7 +7,8 @@
 - 桌面 Language Server 的 HTTPS 端口由 `lsof` 确认，进程参数中的 `--https_server_port` 当前为 0。只选择 `/Applications/Antigravity.app` 的直接子 language server，且只访问其拥有的 `127.0.0.1` 监听端口。
 - 根 HTML 中 `window.__APP_CONFIG__` 的 `productName` 当前为小写 `antigravity`。版本必须与当前进程参数 `--override_ide_version` 一致。token 只在内存中使用，不打印、保存或传给 MCP 消费者：
   - 旧版（如 2.19.1 / 2.22.0）：进程参数含 `--csrf_token`，须与根 HTML `window.__APP_CONFIG__.csrfToken` 一致。
-  - 新版（2.36.0 起）：桌面主进程改为通过子进程环境变量 `ANTIGRAVITY_SERVER_CSRF_TOKEN` 传入 admin CSRF token，并启用 `AGY_REQUIRE_AUTHENTICATED_UI_BOOTSTRAP=1` 使根 HTML `window.__APP_CONFIG__.csrfToken` 为空字符串；`language_server` 同时在 `~/.gemini/<app_data_dir>/daemon/`（`0700`/`0600`）写入发现文件（`hub_<httpPort>.json`，含 `pid`、`httpsPort`、`httpPort`、`lsVersion`、`csrfToken`）。发现时严格核对 `pid`、`lsVersion`、`httpsPort`/`httpPort` 均归属当前进程 `lsof` 监听列表且恰好唯一，并继续向该 `httpsPort` 的根 HTML 核对 `productName`、`appVersion` 与非空 `csrfToken` 一致性。
+  - 新版（2.36.0 起）：桌面主进程改为通过子进程环境变量 `ANTIGRAVITY_SERVER_CSRF_TOKEN` 传入 admin CSRF token，并启用 `AGY_REQUIRE_AUTHENTICATED_UI_BOOTSTRAP=1` 使根 HTML `window.__APP_CONFIG__.csrfToken` 为空字符串；`language_server` 同时在 `~/.gemini/<app_data_dir>/daemon/`（`0700`/`0600`）写入发现文件（`hub_<httpPort>.json`，含 `pid`、`httpsPort`、`httpPort`、`lsVersion`、`csrfToken`）。发现时严格核对 `pid`、`lsVersion`、`httpsPort`/`httpPort` 均归属当前进程监听列表且恰好唯一，并向目标端口根 HTML 核对 `productName`、`appVersion` 与非空 `csrfToken` 一致性。
+  - 新版（2.42.0 / 2.43.0 起）：daemon 发现文件中 `httpsPort` 变为 `0`，仅通过 `httpPort` 在 `127.0.0.1` 提供本地 HTTP 端点。发现层保留原有非零 `httpsPort` 强校验；仅当 `httpsPort === 0` 且 `httpPort` 存在于当前进程监听端口列表时回退为本地 HTTP 传输，其余不匹配情形仍 fail-closed。
 - Connect JSON 路径为 `/exa.language_server_pb.LanguageServerService/<Method>`；请求使用 `x-codeium-csrf-token`、`Content-Type: application/json`、`Connect-Protocol-Version: 1`。
 - 只在这次 loopback 请求上处理本地自签名 TLS。没有重定向、代理、系统信任修改、全局 TLS 关闭或新 HTTP Bridge；同一用户权限下的本地进程属于信任边界。
 - `StartCascade` 返回 `cascadeId`；普通客户端 source 为 `CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT`（1）。本工具不传父会话、工具来源或 subagent 描述。
@@ -52,6 +53,8 @@
 2026-12-01：补齐 Windows（`win32`）进程/端口发现分支（PowerShell `Get-CimInstance Win32_Process` + `Get-NetTCPConnection`，复用同一套 daemon 发现文件与根 HTML 身份校验）以及 DSH 薄插件 Windows Named Pipe（`\\.\pipe\dsh-session-bridge-<user>`）。
 
 2026-12-17：Windows 实机 Antigravity `2.41.2` 只读探针与 MCP 校验通过（兼容 `Get-NetTCPConnection` 返回 `State == 0` 且 `RemoteAddress == 0.0.0.0 && RemotePort == 0` 的监听端口，并为 CLI/服务入口补齐 `realpathSync`）。从本机 `2.41.2` 定向核实 `LanguageServerService/ListProjects`、`LanguageServerService/CreateProject`（请求体 `{ project: { id, name, projectResources: { resources }, isWorkspaceOnly: false, settings: {} } }`，Git 目录使用 `gitFolder`，普通目录使用 `folderUri`）与 `GetCascadeModelConfigData` 只读枚举；新增 `antigravity_list_models`、`antigravity_create_project` 与跨 Agent 可复用的本地任务空间准备模块 `src/workspace.js`（支持 `existing`、`create_dir`、`git_worktree`），并按顺序接入 Antigravity、Codex、DSH 与 WorkBuddy（WorkBuddy 仍保持只读+本地空间准备边界）。上述新增写入路径已由合成及临时 Git 仓库单测覆盖，真实 Antigravity `CreateProject` 与 UI 侧栏显示仍需在用户授权下单独实机验收。
+
+2026-12-23：适配 Antigravity `2.42.0` / `2.43.0` 的 daemon 本地端点变更（`hub_<httpPort>.json` 中 `httpsPort` 为 `0`，本地服务改为监听 `httpPort` 的 HTTP loopback 端点）。`src/discovery.js` 在 `httpsPort === 0` 且 `httpPort` 归属当前进程监听端口时回退返回 `protocol: 'http'`；`src/rpc.js` 新增受控的 `protocol: 'http' | 'https'` 分支（默认 `'https'`，向后兼容旧版），非法协议继续 fail-closed。Windows 实机 Antigravity `2.43.0` 上已实测通过 `antigravity_list_sessions` 与 **Antigravity ↔ Codex** 跨智能体双向回调闭环，`npm test` 全量 51 项测试通过。
 
 不设置桌面版本白名单，版本号变化本身不拦截操作。每次连接仍核对进程与 loopback 端点的身份、版本元数据和凭据一致性；操作仍检查实际响应结构。升级后用只读探针确认当前接口可用；若实际字段、枚举或调用发生变化，再针对变化补适配及回归。真实写入和 UI 验收仍须处于用户授权的运行时任务范围内；只读通过不提高未验收写入能力的验证等级。
 

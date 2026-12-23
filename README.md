@@ -16,7 +16,7 @@
 
 ## Antigravity Session MCP 说明
 
-连接已运行的 macOS Antigravity，不按桌面版本号设置白名单；通过进程与端点身份、版本和凭据一致性及响应结构检查判断连接和操作是否可用。Antigravity **2.19.1** 上的真实 MCP 已验证创建空会话、模型发送与回复、运行中即时纠正、请求停止并观察到模型空闲；**2.36.0** 上已实测验证新版 daemon 发现认证、`ConversationService` 冷会话直达以及 Antigravity 内部与 **Antigravity ↔ Codex** 跨智能体双向实时回调。已有 antigravity2-cn 项目默认环境的创建、目录及项目下位置也已实测通过。测试未执行模型文件操作；真实重命名、后台进程停止及其他资源/UI 场景仍需各自证据。
+连接已运行的 macOS / Windows Antigravity，不按桌面版本号设置白名单；通过进程与端点身份、版本和凭据一致性及响应结构检查判断连接和操作是否可用。Antigravity **2.19.1** 上的真实 MCP 已验证创建空会话、模型发送与回复、运行中即时纠正、请求停止并观察到模型空闲；**2.36.0** 上已实测验证新版 daemon 发现认证、`ConversationService` 冷会话直达以及 Antigravity 内部与 **Antigravity ↔ Codex** 跨智能体双向实时回调；**2.42.0+ / 2.43.0** 上已适配 daemon 记录 `httpsPort: 0` 回退本地 `httpPort`（HTTP loopback）连接，并在 Windows 实机验证 `antigravity_list_sessions` 与 **Antigravity ↔ Codex** 双向回调闭环。已有 antigravity2-cn 项目默认环境的创建、目录及项目下位置也已实测通过。测试未执行模型文件操作；真实重命名、后台进程停止及其他资源/UI 场景仍需各自证据。
 
 2026-10-03 已完成双宿主安装：两份配置指向同一份 `src/server.js`，带 `--allow-writes`；Skill 使用链接共享源文件。服务目前提供 10 个工具，升级后旧连接需要刷新或重新连接；安装状态和恢复见 [docs/installation.md](docs/installation.md)。
 

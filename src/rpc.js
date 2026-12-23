@@ -1,3 +1,4 @@
+import http from 'node:http';
 import https from 'node:https';
 
 export const SERVICE = 'exa.language_server_pb.LanguageServerService';
@@ -19,7 +20,10 @@ export function object(value) {
 }
 
 // All requests stay on a discovered local process. No redirects, proxy, or global TLS changes.
-export function localRequest(port, path, { token, body, timeoutMs = 5000, maxBytes = 16 * 1024 * 1024 } = {}) {
+export function localRequest(port, path, { token, body, timeoutMs = 5000, maxBytes = 16 * 1024 * 1024, protocol = 'https' } = {}) {
+  if (protocol !== 'http' && protocol !== 'https') {
+    throw new SessionError('INVALID_ENDPOINT', 'Invalid local endpoint.');
+  }
   if (!Number.isInteger(port) || port < 1 || port > 65535 || !path.startsWith('/')) {
     throw new SessionError('INVALID_ENDPOINT', 'Invalid local endpoint.');
   }
@@ -36,8 +40,9 @@ export function localRequest(port, path, { token, body, timeoutMs = 5000, maxByt
       request.destroy();
     };
     const data = body === undefined ? undefined : JSON.stringify(body);
-    const request = https.request({ hostname: '127.0.0.1', port, path,
-      method: data === undefined ? 'GET' : 'POST', rejectUnauthorized: false,
+    const transport = protocol === 'http' ? http : https;
+    const request = transport.request({ hostname: '127.0.0.1', port, path,
+      method: data === undefined ? 'GET' : 'POST', ...(protocol === 'https' ? { rejectUnauthorized: false } : {}),
       agent: false, headers: data === undefined ? {} : {
         'Content-Type': 'application/json', 'Connect-Protocol-Version': '1',
         'x-codeium-csrf-token': token, 'Content-Length': Buffer.byteLength(data),
@@ -70,7 +75,7 @@ export async function rpc(connection, method, body, options) {
   const service = METHOD_SERVICES.get(method);
   if (!service) throw new SessionError('INVALID_METHOD', 'RPC method is outside the session adapter.');
   const response = await localRequest(connection.port, `/${service}/${method}`, {
-    token: connection.token, body, ...options,
+    token: connection.token, body, ...(connection.protocol ? { protocol: connection.protocol } : {}), ...options,
   });
   if (response.status === 401 || response.status === 403) {
     throw new SessionError('AUTH_FAILED', 'Desktop authentication expired. Rediscover before a new operation; do not retry a write.');

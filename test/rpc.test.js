@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import https from 'node:https';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -52,4 +53,19 @@ test('real HTTPS transport checks auth, rejects redirects/schema drift, bounds r
   assert.ok(Date.now() - started < 1000);
   await assert.rejects(rpc(connection, 'DeleteCascadeTrajectory', {}), { code: 'INVALID_METHOD' });
   assert.throws(() => localRequest(0, '/'), { code: 'INVALID_ENDPOINT' });
+  assert.throws(() => localRequest(80, '/', { protocol: 'ftp' }), { code: 'INVALID_ENDPOINT' });
+});
+
+test('supports explicit local HTTP transport when daemon exposes httpPort only', async t => {
+  const server = http.createServer((request, response) => {
+    request.resume();
+    assert.equal(request.headers['x-codeium-csrf-token'], 'synthetic-token');
+    assert.equal(request.headers['connect-protocol-version'], '1');
+    response.writeHead(200, { 'Content-Type': 'application/json' });
+    response.end('{"ok":true}');
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const connection = { port: server.address().port, protocol: 'http', token: 'synthetic-token' };
+  assert.deepEqual(await rpc(connection, 'GetAllCascadeTrajectories', {}), { ok: true });
 });

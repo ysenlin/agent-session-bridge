@@ -153,3 +153,23 @@ test('discovers Windows Antigravity desktop via PowerShell Win32_Process, Get-Ne
   assert.deepEqual(windowsListeningPorts('  TCP    127.0.0.1:51001   0.0.0.0:0   LISTENING   200\r\n  TCP    0.0.0.0:51003   0.0.0.0:0   LISTENING   200\r\n', 200), [51001]);
   assert.equal(flag('--override_ide_version="2.36.0"', 'override_ide_version'), '2.36.0');
 });
+
+test('falls back to daemon httpPort when httpsPort is 0 (Antigravity 2.42+/2.43+)', async () => {
+  const probed = [];
+  const f = daemonFixture({
+    version: '2.43.0',
+    records: [{ pid: 11, httpsPort: 0, httpPort: 42002, lsVersion: '2.43.0', csrfToken: 'daemon-http-token' }],
+  });
+  const baseRequest = f.request;
+  f.request = async (port, path, options) => {
+    probed.push({ port, protocol: options?.protocol });
+    return baseRequest(port, path, options);
+  };
+  const result = await discover(f);
+  assert.deepEqual(result, { pid: 11, port: 42002, protocol: 'http', token: 'daemon-http-token', version: '2.43.0' });
+  assert.deepEqual(probed, [{ port: 42002, protocol: 'http' }]);
+  assert.throws(() => daemonRecord([{ pid: 11, httpsPort: 0, httpPort: 49999, lsVersion: '2.43.0', csrfToken: 'tok' }], 11, '2.43.0', [42002]),
+    { code: 'DISCOVERY_FAILED' });
+  assert.throws(() => daemonRecord([{ pid: 11, httpsPort: 0, lsVersion: '2.43.0', csrfToken: 'tok' }], 11, '2.43.0', [42002]),
+    { code: 'DISCOVERY_FAILED' });
+});

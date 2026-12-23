@@ -49,11 +49,15 @@ export function daemonRecord(records, pid, version, ports) {
   if (forPid.length !== 1) throw new SessionError('DISCOVERY_AMBIGUOUS', 'Expected one desktop daemon discovery record for the running process.');
   const record = forPid[0];
   if (record.lsVersion !== version || typeof record.csrfToken !== 'string' || !TOKEN.test(record.csrfToken) ||
-    !Number.isInteger(record.httpsPort) || !portSet.has(record.httpsPort) ||
+    !Number.isInteger(record.httpsPort) ||
     (record.httpPort !== undefined && (!Number.isInteger(record.httpPort) || !portSet.has(record.httpPort)))) {
     throw new SessionError('DISCOVERY_FAILED', 'Desktop process and daemon configuration disagree.');
   }
-  return { port: record.httpsPort, token: record.csrfToken };
+  if (portSet.has(record.httpsPort)) return { port: record.httpsPort, token: record.csrfToken };
+  if (record.httpsPort === 0 && Number.isInteger(record.httpPort) && portSet.has(record.httpPort)) {
+    return { port: record.httpPort, protocol: 'http', token: record.csrfToken };
+  }
+  throw new SessionError('DISCOVERY_FAILED', 'Desktop process and daemon configuration disagree.');
 }
 
 export function processes(text) {
@@ -171,10 +175,10 @@ export async function discover({ pid, platform = process.platform, run = command
     return matches[0];
   }
   const appDataDir = flag(args, 'app_data_dir');
-  const { port, token } = daemonRecord(await daemonRecords(appDataDir), candidate.pid, version, ports);
+  const { port, protocol, token } = daemonRecord(await daemonRecords(appDataDir), candidate.pid, version, ports);
   let response;
-  try { response = await request(port, '/', { timeoutMs: 2000, maxBytes: 1024 * 1024 }); }
-  catch (error) { if (error.code === 'RPC_UNAVAILABLE' || error.code === 'RPC_TIMEOUT') throw new SessionError('DISCOVERY_FAILED', 'Authenticated desktop HTTPS endpoint is unavailable.'); throw error; }
+  try { response = await request(port, '/', { timeoutMs: 2000, maxBytes: 1024 * 1024, ...(protocol ? { protocol } : {}) }); }
+  catch (error) { if (error.code === 'RPC_UNAVAILABLE' || error.code === 'RPC_TIMEOUT') throw new SessionError('DISCOVERY_FAILED', 'Authenticated desktop endpoint is unavailable.'); throw error; }
   if (response.status !== 200 || !/^text\/html\b/.test(response.contentType)) {
     throw new SessionError('SCHEMA_CHANGED', 'Desktop HTML configuration was not recognized.');
   }
@@ -182,5 +186,5 @@ export async function discover({ pid, platform = process.platform, run = command
   if (config.appVersion !== version || (config.csrfToken !== '' && config.csrfToken !== token)) {
     throw new SessionError('DISCOVERY_FAILED', 'Desktop process and endpoint configuration disagree.');
   }
-  return { pid: candidate.pid, port, token, version };
+  return { pid: candidate.pid, port, token, version, ...(protocol ? { protocol } : {}) };
 }
