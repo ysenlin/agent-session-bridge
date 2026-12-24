@@ -56,6 +56,8 @@
 
 2026-12-23：适配 Antigravity `2.42.0` / `2.43.0` 的 daemon 本地端点变更（`hub_<httpPort>.json` 中 `httpsPort` 为 `0`，本地服务改为监听 `httpPort` 的 HTTP loopback 端点）。`src/discovery.js` 在 `httpsPort === 0` 且 `httpPort` 归属当前进程监听端口时回退返回 `protocol: 'http'`；`src/rpc.js` 新增受控的 `protocol: 'http' | 'https'` 分支（默认 `'https'`，向后兼容旧版），非法协议继续 fail-closed。Windows 实机 Antigravity `2.43.0` 上已实测通过 `antigravity_list_sessions` 与 **Antigravity ↔ Codex** 跨智能体双向回调闭环，`npm test` 全量 51 项测试通过。
 
+2026-12-24：修复 Windows / macOS 重启后 PID 复用撞上 `~/.gemini/<app_data_dir>/daemon/` 中历史残留 `hub_*.json` 导致误报 `DISCOVERY_AMBIGUOUS` 的问题。`src/discovery.js` 的 `daemonRecord()` 先按当前运行进程实际监听的 loopback 端口过滤掉已失效的残留记录；若同一 PID 存在多条**活跃监听**记录仍严格 fail-closed 报 `DISCOVERY_AMBIGUOUS`。全量 `npm test`（52/52）、本机只读 `npm run probe` 以及 **Windows ↔ macOS（均为 Antigravity `2.43.0`）** 跨机双向实时回调闭环均已验证通过。
+
 不设置桌面版本白名单，版本号变化本身不拦截操作。每次连接仍核对进程与 loopback 端点的身份、版本元数据和凭据一致性；操作仍检查实际响应结构。升级后用只读探针确认当前接口可用；若实际字段、枚举或调用发生变化，再针对变化补适配及回归。真实写入和 UI 验收仍须处于用户授权的运行时任务范围内；只读通过不提高未验收写入能力的验证等级。
 
 创建未知时使用工具返回的恢复 ID 做只读查询。找到摘要也要检查顶级过滤、标题和项目归属，之后检查实际侧栏；找不到不等于没有创建，StartCascade 与 summary store 可能出现部分成功。本版本不提供补写、删除或事务恢复工具。

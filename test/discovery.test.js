@@ -173,3 +173,15 @@ test('falls back to daemon httpPort when httpsPort is 0 (Antigravity 2.42+/2.43+
   assert.throws(() => daemonRecord([{ pid: 11, httpsPort: 0, lsVersion: '2.43.0', csrfToken: 'tok' }], 11, '2.43.0', [42002]),
     { code: 'DISCOVERY_FAILED' });
 });
+
+test('ignores stale daemon records from reused PIDs when only one record matches live listening ports', async () => {
+  const f = daemonFixture({
+    version: '2.43.0',
+    records: [
+      { pid: 11, httpsPort: 54400, httpPort: 54401, lsVersion: '2.29.0', csrfToken: 'stale-reused-pid-token' },
+      { pid: 11, httpsPort: 0, httpPort: 42002, lsVersion: '2.43.0', csrfToken: 'live-http-token' },
+    ],
+  });
+  const result = await discover(f);
+  assert.deepEqual(result, { pid: 11, port: 42002, protocol: 'http', token: 'live-http-token', version: '2.43.0' });
+});

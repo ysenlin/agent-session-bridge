@@ -46,18 +46,20 @@ export function daemonRecord(records, pid, version, ports) {
   const portSet = new Set(ports);
   const forPid = records.filter(record => object(record) && record.pid === pid);
   if (forPid.length === 0) throw new SessionError('DISCOVERY_FAILED', 'Desktop authentication configuration is missing or invalid.');
-  if (forPid.length !== 1) throw new SessionError('DISCOVERY_AMBIGUOUS', 'Expected one desktop daemon discovery record for the running process.');
-  const record = forPid[0];
+  // Windows and macOS reuse PIDs across restarts; ignore stale daemon files whose ports are no longer owned by this PID.
+  const live = forPid.filter(record =>
+    (Number.isInteger(record.httpsPort) && record.httpsPort > 0 && portSet.has(record.httpsPort)) ||
+    (record.httpsPort === 0 && Number.isInteger(record.httpPort) && portSet.has(record.httpPort))
+  );
+  if (live.length === 0) throw new SessionError('DISCOVERY_FAILED', 'Desktop process and daemon configuration disagree.');
+  if (live.length !== 1) throw new SessionError('DISCOVERY_AMBIGUOUS', 'Expected one desktop daemon discovery record for the running process.');
+  const record = live[0];
   if (record.lsVersion !== version || typeof record.csrfToken !== 'string' || !TOKEN.test(record.csrfToken) ||
-    !Number.isInteger(record.httpsPort) ||
     (record.httpPort !== undefined && (!Number.isInteger(record.httpPort) || !portSet.has(record.httpPort)))) {
     throw new SessionError('DISCOVERY_FAILED', 'Desktop process and daemon configuration disagree.');
   }
-  if (portSet.has(record.httpsPort)) return { port: record.httpsPort, token: record.csrfToken };
-  if (record.httpsPort === 0 && Number.isInteger(record.httpPort) && portSet.has(record.httpPort)) {
-    return { port: record.httpPort, protocol: 'http', token: record.csrfToken };
-  }
-  throw new SessionError('DISCOVERY_FAILED', 'Desktop process and daemon configuration disagree.');
+  if (record.httpsPort > 0) return { port: record.httpsPort, token: record.csrfToken };
+  return { port: record.httpPort, protocol: 'http', token: record.csrfToken };
 }
 
 export function processes(text) {
