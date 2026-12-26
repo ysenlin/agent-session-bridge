@@ -37,8 +37,8 @@ node "<SKILL_DIR>/scripts/codex-session.mjs" send \
   --reply-to antigravity://<CURRENT_SESSION_ID>
 ```
 
-- 底层调用官方 `codex queue --thread <UUID> --message <TEXT> --resume`。
-- **桌面端自动消费**：即使未单独运行 `codex app-server daemon`（返回 `daemon_resumed: false` 提示），运行中的 ChatGPT/Codex 桌面端仍会实时监听 `queue_1.sqlite` 并自动消费执行。
+- 默认 `send`（`--delivery when_idle`）调用官方 `codex queue --thread <UUID> --message <TEXT> --resume`；传 `--delivery interrupt` 时直接经官方 `codex app-server`（`thread/resume` + `turn/start`）立即引导执行并响应。
+- **桌面端自动消费**：排队模式下即使未运行 `codex app-server daemon`（`daemon_resumed: false`），打开中的 Codex 桌面端会监听 `queue_1.sqlite`；需要立即执行响应时请用 `--delivery interrupt` 或 `resume`。
 - **事件驱动回调**：携带 `--reply-to antigravity://<CURRENT_SESSION_ID>` 时，会自动附带回调指引，让 Codex 完成后直接调用 `antigravity_send_message` 将结果发回当前会话并唤醒，无需定时器轮询。
 - **禁止盲目重发**：入队后如不确定是否已被消费，先跑 `inspect` 查看 `queued_messages` 与 `updated_at_ms`，不要重复执行 `send`。
 
@@ -66,8 +66,7 @@ node "<SKILL_DIR>/scripts/codex-session.mjs" resume \
   --message "<有界指令>"
 ```
 
-- `create` 先经统一任务空间模块准备目录/worktree，再调用官方 `codex exec --cd <cwd> [--model <model>] <TEXT>`，并尝试从 `state_5.sqlite` 回读最新 `thread_id`。
-- `resume` 底层调用 `codex exec [--model <model>] resume <UUID> <TEXT>`，仅用于目标线程当前未在桌面端处于 `RUNNING` 状态的场景，避免与桌面端争用 `thread-writer-locks/`。
+- `create` 与 `resume` 默认走官方 `codex app-server --listen stdio://` 桌面协议（`thread/start` / `thread/resume` + `turn/start`），新建会话原生为 `source: "vscode"` 桌面线程并在侧栏可见；如需回退旧 CLI 行为可显式传 `--mode exec`。
 
 ## 跨智能体双向协作约定
 

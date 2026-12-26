@@ -81,7 +81,13 @@ function httpJsonRequest(baseUrl, path, { method = 'POST', body, headers = {}, t
       });
     });
     req.on('timeout', () => { req.destroy(); reject(new RemoteSessionError('REMOTE_TIMEOUT', 'Remote gateway request timed out.')); });
-    req.on('error', () => reject(new RemoteSessionError('REMOTE_UNAVAILABLE', 'Remote gateway is unreachable over the VPN/LAN.')));
+    req.on('error', error => {
+      if (error?.code === 'ECONNREFUSED') {
+        reject(new RemoteSessionError('CONNECTION_REFUSED', 'Remote host refused connection on gateway port. Ensure gateway is running on the target machine.'));
+      } else {
+        reject(new RemoteSessionError('REMOTE_UNAVAILABLE', 'Remote gateway is unreachable over the VPN/LAN.'));
+      }
+    });
     if (body !== undefined) req.write(raw);
     req.end();
   });
@@ -218,6 +224,8 @@ export function parseCli(argv) {
     else if (arg === '--project-id') opts.projectId = rest[++i];
     else if (arg === '--request-id') opts.requestId = rest[++i];
     else if (arg === '--model') opts.model = rest[++i];
+    else if (arg === '--mode') opts.mode = rest[++i];
+    else if (arg === '--thread-source') opts.threadSource = rest[++i];
     else if (arg === '--provider') opts.provider = rest[++i];
     else if (arg === '--reasoning-effort') opts.reasoningEffort = rest[++i];
     else if (arg === '--preset') opts.preset = rest[++i];
@@ -309,6 +317,8 @@ export async function dispatch(argv) {
         ...(opts.initGit ? { init_git: true } : {}),
         ...(opts.provider !== undefined ? { provider: opts.provider } : {}),
         ...(opts.model !== undefined ? { model: opts.model } : {}),
+        ...(opts.mode !== undefined ? { mode: opts.mode } : {}),
+        ...(opts.threadSource !== undefined ? { thread_source: opts.threadSource } : {}),
         ...(opts.reasoningEffort !== undefined ? { reasoning_effort: opts.reasoningEffort } : {}),
         ...(opts.preset !== undefined ? { preset: opts.preset } : {}),
         ...(opts.message !== undefined ? { message: opts.message } : {}),
@@ -326,21 +336,26 @@ export async function dispatch(argv) {
       session_id,
       message: opts.message,
       ...(opts.model !== undefined ? { model: opts.model } : {}),
+      ...(opts.mode !== undefined ? { mode: opts.mode } : {}),
       ...(opts.replyTo ? { reply_to: opts.replyTo } : {}),
     }, callCtx);
     return { host, runtime, federated_uri: `agent://${host}/${runtime}/${session_id}`, ...res.result };
   }
   if (command === 'send') {
     const { host, runtime, session_id } = parseAgentUri(positional[0]);
+    const callCtx = runtime === 'codex' && opts.delivery === 'interrupt' && ctx.timeoutMs === undefined
+      ? { ...ctx, timeoutMs: 130000 }
+      : ctx;
     const res = await remoteRpc(host, runtime, 'send', {
       ...(opts.requestId ? { request_id: opts.requestId } : {}),
       session_id,
       message: opts.message,
       ...(opts.model !== undefined ? { model: opts.model } : {}),
+      ...(opts.mode !== undefined ? { mode: opts.mode } : {}),
       ...(opts.allowTools !== undefined ? { allow_tools: opts.allowTools } : {}),
       ...(opts.delivery ? { delivery: opts.delivery } : {}),
       ...(opts.replyTo ? { reply_to: opts.replyTo } : {}),
-    }, ctx);
+    }, callCtx);
     return { host, runtime, federated_uri: `agent://${host}/${runtime}/${session_id}`, ...res.result };
   }
   if (command === 'reply') {

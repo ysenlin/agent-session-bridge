@@ -17,7 +17,7 @@ import {
   verifySignedRequest,
   writeSecureJson,
 } from './gateway-auth.js';
-import { listThreads as codexList, inspectThread as codexInspect, createThread as codexCreate, queueMessage as codexSend, resumeThread as codexResume, CodexSessionError } from '../skills/codex-session/scripts/codex-session.mjs';
+import { listThreads as codexList, inspectThread as codexInspect, createThread as codexCreate, sendMessage as codexSend, resumeThread as codexResume, CodexSessionError } from '../skills/codex-session/scripts/codex-session.mjs';
 import { callBridge as dshCall, normalizeSessionId as dshNormalize, formatCallbackHint as dshCallbackHint, DshClientError } from '../skills/dsh-session/scripts/dsh-session.mjs';
 import { probeDesktop as wbProbe, listSessions as wbList, inspectSession as wbInspect, prepareWorkBuddyWorkspace as wbPrepareWorkspace, WorkBuddySessionError } from '../skills/workbuddy-session/scripts/workbuddy-session.mjs';
 
@@ -125,17 +125,29 @@ export function createDefaultDrivers({ allowWrites = false } = {}) {
           initGit: Boolean(params.init_git),
           message,
           model: params.model,
+          ...(params.mode !== undefined ? { mode: params.mode } : {}),
+          ...(params.thread_source !== undefined ? { threadSource: params.thread_source } : {}),
         });
       },
       send: params => {
         requireWrites();
         const message = `${params.message ?? ''}${formatCrossMachineCallback(params.reply_to)}`;
-        return codexSend(params.session_id, { message, resume: params.resume !== false });
+        return codexSend(params.session_id, {
+          message,
+          model: params.model,
+          ...(params.delivery !== undefined ? { delivery: params.delivery } : {}),
+          ...(params.mode !== undefined ? { mode: params.mode } : {}),
+          resume: params.resume !== false,
+        });
       },
       resume: params => {
         requireWrites();
         const message = `${params.message ?? ''}${formatCrossMachineCallback(params.reply_to)}`;
-        return codexResume(params.session_id, { message, model: params.model });
+        return codexResume(params.session_id, {
+          message,
+          model: params.model,
+          ...(params.mode !== undefined ? { mode: params.mode } : {}),
+        });
       },
     },
     dsh: {
@@ -302,18 +314,60 @@ export async function startGateway({
     port: addr.port,
     nodeName,
     url: `http://${addr.address}:${addr.port}`,
+    pairedClients: Object.keys(clients).length,
     initialPairing,
     issuePairingCode: () => pairing.issue(),
     close: () => new Promise(resolve => server.close(() => resolve())),
   };
 }
 
+export function gatewayConfigFile(stateDir = defaultGatewayStateDir()) {
+  return join(stateDir, 'config.json');
+}
+
+export async function loadGatewayConfig(stateDir = defaultGatewayStateDir()) {
+  const raw = await readSecureJson(gatewayConfigFile(stateDir), {});
+  return object(raw) ? raw : {};
+}
+
+export async function saveGatewayConfig(opts, stateDir = opts.stateDir || defaultGatewayStateDir()) {
+  const saved = {
+    host: opts.host,
+    port: opts.port,
+    ...(opts.nodeName ? { nodeName: opts.nodeName } : {}),
+    allowWrites: Boolean(opts.allowWrites),
+  };
+  await writeSecureJson(gatewayConfigFile(stateDir), saved);
+  return saved;
+}
+
+export async function resolveGatewayOptions(argv, { stateDir } = {}) {
+  const cli = parseGatewayArgs(argv);
+  const effectiveStateDir = cli.stateDir || stateDir || defaultGatewayStateDir();
+  const saved = await loadGatewayConfig(effectiveStateDir);
+  const resolved = {
+    host: cli.host ?? (typeof saved.host === 'string' && saved.host.trim() ? saved.host.trim() : '127.0.0.1'),
+    port: cli.port ?? (Number.isInteger(saved.port) ? saved.port : 19400),
+    ...(cli.nodeName !== undefined
+      ? { nodeName: cli.nodeName }
+      : (typeof saved.nodeName === 'string' && saved.nodeName.trim() ? { nodeName: saved.nodeName.trim() } : {})),
+    allowWrites: cli.allowWrites !== undefined ? cli.allowWrites : Boolean(saved.allowWrites),
+    pair: cli.pair,
+    save: cli.save,
+    stateDir: effectiveStateDir,
+    configLoaded: Object.keys(saved).length > 0,
+  };
+  return resolved;
+}
+
 export function parseGatewayArgs(argv) {
-  const opts = { host: '127.0.0.1', port: 19400, allowWrites: false, pair: false };
+  const opts = { pair: false, save: false };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--allow-writes') opts.allowWrites = true;
+    else if (arg === '--read-only') opts.allowWrites = false;
     else if (arg === '--pair') opts.pair = true;
+    else if (arg === '--save') opts.save = true;
     else if (arg === '--host') opts.host = argv[++i];
     else if (arg === '--port') opts.port = Number(argv[++i]);
     else if (arg === '--name') opts.nodeName = argv[++i];
@@ -325,9 +379,18 @@ export function parseGatewayArgs(argv) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   try {
-    const opts = parseGatewayArgs(process.argv.slice(2));
+    const opts = await resolveGatewayOptions(process.argv.slice(2));
+    if (opts.save) {
+      await saveGatewayConfig(opts, opts.stateDir);
+      process.stderr.write(`Saved gateway config to ${gatewayConfigFile(opts.stateDir)}\n`);
+    }
     const gw = await startGateway(opts);
-    process.stderr.write(`Agent Session Gateway listening on ${gw.url} (host=${gw.nodeName}, allowWrites=${opts.allowWrites})\n`);
+    process.stderr.write(
+      `Agent Session Gateway listening on ${gw.url} (host=${gw.nodeName}, allowWrites=${opts.allowWrites}, pairedClients=${gw.pairedClients}, config=${opts.configLoaded ? 'loaded' : 'defaults'})\n`,
+    );
+    if (gw.host === '127.0.0.1' || gw.host === '::1') {
+      process.stderr.write('Note: listening on loopback only; for LAN/VPN access run once with --host <IP> --name <NAME> --allow-writes --save\n');
+    }
     if (gw.initialPairing) {
       process.stderr.write(`One-time pairing code (valid 5m, single-use): ${gw.initialPairing.code}\n`);
     }

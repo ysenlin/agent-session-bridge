@@ -40,9 +40,19 @@ export function formatCallbackHint(replyTo) {
   return `\n\n[回调指引] 完成后请将结果发回发起方会话 ${uri}。`;
 }
 
-function runCommand(program, args, timeout = 15000) {
+function normalizeLocalCwd(cwd) {
+  if (typeof cwd !== 'string') return '';
+  const trimmed = cwd.trim();
+  if (trimmed.startsWith('\\\\?\\')) return trimmed.slice(4);
+  return trimmed;
+}
+
+function runCommand(program, args, timeout = 15000, { cwd } = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(program, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(program, args, {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      ...(cwd ? { cwd } : {}),
+    });
     const maxBytes = 4 * 1024 * 1024;
     let stdout = '';
     let stderr = '';
@@ -260,34 +270,260 @@ async function prepareCodexWorkspace(opts, workspacePrep = prepareWorkspace) {
   }
 }
 
+export function runAppServerTurn(program, {
+  action, threadId, cwd, model, message, timeoutMs = 120000,
+}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(program, ['app-server', '--listen', 'stdio://'], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      ...(cwd ? { cwd } : {}),
+    });
+    const maxBytes = 8 * 1024 * 1024;
+    let buf = '';
+    let stderr = '';
+    let size = 0;
+    let finished = false;
+    let resolvedThreadId = threadId ?? null;
+    let resolvedSource = null;
+    let resolvedModel = model ?? null;
+    let lastAgentText = '';
+    let finalAnswerText = '';
+    let deltaText = '';
+
+    const done = fn => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      try { child.kill(); } catch {}
+      fn();
+    };
+    const send = obj => {
+      if (!finished && child.stdin.writable) {
+        child.stdin.write(`${JSON.stringify(obj)}\n`);
+      }
+    };
+    const timer = setTimeout(() => {
+      done(() => reject(new CodexSessionError('COMMAND_TIMEOUT', `Command "${program} app-server" timed out after ${timeoutMs}ms.`)));
+    }, timeoutMs);
+    timer.unref?.();
+
+    child.stderr.on('data', chunk => {
+      stderr += chunk.toString('utf8');
+      if (stderr.length > 16384) stderr = stderr.slice(-16384);
+    });
+    child.stdout.on('data', chunk => {
+      size += chunk.length;
+      if (size > maxBytes) {
+        return done(() => reject(new CodexSessionError('COMMAND_FAILED', `Command "${program} app-server" output exceeded size limit.`)));
+      }
+      buf += chunk.toString('utf8');
+      let idx;
+      while ((idx = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, idx).trim();
+        buf = buf.slice(idx + 1);
+        if (!line) continue;
+        let msg;
+        try { msg = JSON.parse(line); }
+        catch { continue; }
+
+        if (msg.id === 1) {
+          if (msg.error) return done(() => reject(new CodexSessionError('COMMAND_FAILED', msg.error.message || 'app-server initialize failed.')));
+          send({ jsonrpc: '2.0', method: 'initialized', params: {} });
+          if (action === 'create') {
+            send({
+              jsonrpc: '2.0',
+              id: 2,
+              method: 'thread/start',
+              params: {
+                ...(cwd ? { cwd } : {}),
+                ...(model ? { model } : {}),
+              },
+            });
+          } else {
+            send({
+              jsonrpc: '2.0',
+              id: 2,
+              method: 'thread/resume',
+              params: {
+                threadId,
+                ...(cwd ? { cwd } : {}),
+                ...(model ? { model } : {}),
+              },
+            });
+          }
+          continue;
+        }
+
+        if (msg.id === 2) {
+          if (msg.error) return done(() => reject(new CodexSessionError('COMMAND_FAILED', msg.error.message || `app-server thread/${action} failed.`)));
+          const thread = msg.result?.thread;
+          resolvedThreadId = (thread?.id || resolvedThreadId || '').toLowerCase() || null;
+          resolvedSource = thread?.source ?? resolvedSource;
+          resolvedModel = msg.result?.model || thread?.model || resolvedModel;
+          if (!resolvedThreadId) {
+            return done(() => reject(new CodexSessionError('SCHEMA_CHANGED', 'app-server did not return a thread id.')));
+          }
+          send({
+            jsonrpc: '2.0',
+            id: 3,
+            method: 'turn/start',
+            params: {
+              threadId: resolvedThreadId,
+              ...(cwd ? { cwd } : {}),
+              ...(model ? { model } : {}),
+              input: [{ type: 'text', text: message }],
+            },
+          });
+          continue;
+        }
+
+        if (msg.id === 3) {
+          if (msg.error) return done(() => reject(new CodexSessionError('COMMAND_FAILED', msg.error.message || 'app-server turn/start failed.')));
+          continue;
+        }
+
+        if (msg.id !== undefined && typeof msg.method === 'string') {
+          return done(() => reject(new CodexSessionError('APPROVAL_REQUIRED', `Codex app-server requested interactive server action "${msg.method}".`)));
+        }
+
+        if (msg.method === 'item/agentMessage/delta' && typeof msg.params?.delta === 'string') {
+          deltaText += msg.params.delta;
+        } else if (msg.method === 'item/completed' && msg.params?.item?.type === 'agentMessage') {
+          const text = typeof msg.params.item.text === 'string' ? msg.params.item.text : '';
+          if (text) {
+            lastAgentText = text;
+            if (msg.params.item.phase === 'final_answer') finalAnswerText = text;
+          }
+        } else if (msg.method === 'turn/completed') {
+          const status = msg.params?.turn?.status;
+          if (status && status !== 'completed') {
+            const errMsg = msg.params?.turn?.error?.message || `Codex turn ended with status "${status}".`;
+            return done(() => reject(new CodexSessionError('COMMAND_FAILED', errMsg)));
+          }
+          const output = (finalAnswerText || lastAgentText || deltaText).trim();
+          return done(() => resolve({
+            thread_id: resolvedThreadId,
+            source: resolvedSource || 'vscode',
+            model: resolvedModel,
+            output,
+          }));
+        }
+      }
+    });
+    child.on('error', error => {
+      if (error?.code === 'ENOENT') {
+        done(() => reject(new CodexSessionError('DEPENDENCY_MISSING', `Required binary "${program}" was not found in PATH.`)));
+      } else {
+        done(() => reject(new CodexSessionError('COMMAND_FAILED', `Command "${program} app-server" failed.`)));
+      }
+    });
+    child.on('close', code => {
+      if (!finished) {
+        const detail = stderr.trim().slice(-300);
+        done(() => reject(new CodexSessionError('COMMAND_FAILED', detail || `Command "${program} app-server" exited unexpectedly with code ${code}.`)));
+      }
+    });
+
+    send({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { clientInfo: { name: 'codex-desktop', version: '0.1.2' } },
+    });
+  });
+}
+
+function normalizeMode(mode) {
+  if (mode === undefined) return 'desktop';
+  if (mode === 'desktop' || mode === 'exec') return mode;
+  throw new CodexSessionError('INVALID_ARGUMENT', 'mode must be "desktop" or "exec".');
+}
+
+function normalizeDelivery(delivery) {
+  if (delivery === undefined) return 'when_idle';
+  if (delivery === 'when_idle' || delivery === 'interrupt') return delivery;
+  throw new CodexSessionError('INVALID_ARGUMENT', 'delivery must be "when_idle" or "interrupt".');
+}
+
+function normalizeThreadSource(threadSource) {
+  if (threadSource === undefined) return 'vscode';
+  if (typeof threadSource !== 'string' || !/^[a-zA-Z0-9._-]{1,64}$/.test(threadSource.trim())) {
+    throw new CodexSessionError('INVALID_ARGUMENT', 'thread-source must be 1-64 characters of [a-zA-Z0-9._-].');
+  }
+  return threadSource.trim();
+}
+
 export async function createThread({
   cwd, workspaceMode = 'existing', gitRepo, branch, initGit = false,
-  message, model, replyTo, timeoutMs = 120000,
-  codexHome = defaultCodexHome(), run = runCommand, exists = existsSync, workspacePrep = prepareWorkspace,
+  message, model, mode = 'desktop', threadSource, replyTo, timeoutMs = 120000,
+  codexHome = defaultCodexHome(), run = runCommand, runAppServer = runAppServerTurn,
+  exists = existsSync, workspacePrep = prepareWorkspace,
 } = {}) {
   if (typeof message !== 'string' || message.trim().length === 0 || message.length > 100000 || message.includes('\0')) {
     throw new CodexSessionError('INVALID_ARGUMENT', 'message must contain 1 to 100000 non-empty characters without NUL.');
   }
+  const safeMode = normalizeMode(mode);
   const safeModel = normalizeModel(model);
+  const safeThreadSource = threadSource === undefined ? undefined : normalizeThreadSource(threadSource);
   const workspace = await prepareCodexWorkspace({ cwd, workspaceMode, gitRepo, branch, initGit }, workspacePrep);
   const fullMessage = `${message}${formatCallbackHint(replyTo)}`;
+  const codexBin = (safeMode === 'desktop' ? runAppServer === runAppServerTurn : run === runCommand)
+    ? resolveCodexBin({ codexHome, exists })
+    : 'codex';
+
+  if (safeMode === 'desktop') {
+    const res = await runAppServer(codexBin, {
+      action: 'create',
+      cwd: workspace.workspace_path,
+      model: safeModel,
+      message: fullMessage,
+      timeoutMs,
+    });
+    const threadId = res.thread_id ? String(res.thread_id).toLowerCase() : null;
+    return {
+      status: 'completed',
+      thread_id: threadId,
+      uri: threadId ? `codex://threads/${threadId}` : null,
+      cwd: workspace.workspace_path,
+      workspace_uri: workspace.workspace_uri,
+      workspace_mode: workspace.workspace_mode,
+      workspace_created: workspace.workspace_created,
+      is_git_repo: workspace.is_git_repo,
+      git_branch: workspace.git_branch,
+      model: res.model ?? safeModel ?? null,
+      source: res.source ?? 'vscode',
+      mode: 'desktop',
+      output: (res.output ?? '').trim(),
+      retry_allowed: false,
+    };
+  }
+
   const args = [
     'exec',
     '--cd', workspace.workspace_path,
+    ...(safeThreadSource ? ['--thread-source', safeThreadSource] : []),
     ...(!workspace.is_git_repo ? ['--skip-git-repo-check'] : []),
     ...(safeModel ? ['--model', safeModel] : []),
     fullMessage,
   ];
-  const codexBin = run === runCommand ? resolveCodexBin({ codexHome, exists }) : 'codex';
-  const { stdout = '', stderr = '' } = await run(codexBin, args, timeoutMs);
+  const { stdout = '', stderr = '' } = await run(codexBin, args, timeoutMs, { cwd: workspace.workspace_path });
   const stderrMatch = `${stderr}\n${stdout}`.match(SESSION_ID_RE);
   let threadId = stderrMatch ? stderrMatch[1].toLowerCase() : null;
+  let actualSource = null;
   if (!threadId) {
     try {
       const listed = await listThreads({ limit: 5, cwd: workspace.workspace_path, codexHome, run, exists });
       threadId = listed.threads[0]?.thread_id ?? null;
+      actualSource = listed.threads[0]?.source ?? null;
     } catch {
       threadId = null;
+    }
+  } else {
+    try {
+      const createdRow = await inspectThread(threadId, { codexHome, run, exists });
+      actualSource = createdRow.source ?? null;
+    } catch {
+      actualSource = null;
     }
   }
   return {
@@ -301,25 +537,56 @@ export async function createThread({
     is_git_repo: workspace.is_git_repo,
     git_branch: workspace.git_branch,
     model: safeModel ?? null,
+    source: actualSource,
+    mode: 'exec',
     output: stdout.trim(),
     retry_allowed: false,
   };
 }
 
 export async function resumeThread(input, {
-  message, model, replyTo, timeoutMs = 120000, codexHome = defaultCodexHome(), run = runCommand, exists = existsSync,
+  message, model, mode = 'desktop', replyTo, timeoutMs = 120000,
+  codexHome = defaultCodexHome(), run = runCommand, runAppServer = runAppServerTurn, exists = existsSync,
 } = {}) {
   const threadId = normalizeThreadId(input);
   if (typeof message !== 'string' || message.trim().length === 0 || message.length > 100000 || message.includes('\0')) {
     throw new CodexSessionError('INVALID_ARGUMENT', 'message must contain 1 to 100000 non-empty characters without NUL.');
   }
+  const safeMode = normalizeMode(mode);
   const safeModel = normalizeModel(model);
   const target = await inspectThread(threadId, { codexHome, run, exists });
   if (!target.top_level || target.archived) {
     throw new CodexSessionError('INVALID_ARGUMENT', 'Resume only an active top-level Codex thread.');
   }
   const fullMessage = `${message}${formatCallbackHint(replyTo)}`;
-  const skipGitCheck = !target.cwd || !exists(join(target.cwd, '.git'));
+  const resumeCwd = normalizeLocalCwd(target.cwd);
+  const hasResumeCwd = Boolean(resumeCwd) && exists(resumeCwd);
+  const codexBin = (safeMode === 'desktop' ? runAppServer === runAppServerTurn : run === runCommand)
+    ? resolveCodexBin({ codexHome, exists })
+    : 'codex';
+
+  if (safeMode === 'desktop') {
+    const res = await runAppServer(codexBin, {
+      action: 'resume',
+      threadId,
+      cwd: hasResumeCwd ? resumeCwd : undefined,
+      model: safeModel,
+      message: fullMessage,
+      timeoutMs,
+    });
+    return {
+      status: 'completed',
+      thread_id: threadId,
+      uri: `codex://threads/${threadId}`,
+      model: res.model ?? safeModel ?? target.model ?? null,
+      source: res.source ?? target.source ?? 'vscode',
+      mode: 'desktop',
+      output: (res.output ?? '').trim(),
+      retry_allowed: false,
+    };
+  }
+
+  const skipGitCheck = !hasResumeCwd || !exists(join(resumeCwd, '.git'));
   const args = [
     'exec',
     ...(safeModel ? ['--model', safeModel] : []),
@@ -328,16 +595,32 @@ export async function resumeThread(input, {
     threadId,
     fullMessage,
   ];
-  const codexBin = run === runCommand ? resolveCodexBin({ codexHome, exists }) : 'codex';
-  const { stdout = '' } = await run(codexBin, args, timeoutMs);
+  const { stdout = '' } = await run(codexBin, args, timeoutMs, hasResumeCwd ? { cwd: resumeCwd } : undefined);
   return {
     status: 'completed',
     thread_id: threadId,
     uri: `codex://threads/${threadId}`,
     model: safeModel ?? target.model ?? null,
+    source: target.source ?? null,
+    mode: 'exec',
     output: stdout.trim(),
     retry_allowed: false,
   };
+}
+
+export async function sendMessage(input, {
+  message, model, delivery = 'when_idle', mode = 'desktop', replyTo, resume = true, timeoutMs = 120000,
+  codexHome = defaultCodexHome(), run = runCommand, runAppServer = runAppServerTurn, exists = existsSync,
+} = {}) {
+  const safeDelivery = normalizeDelivery(delivery);
+  if (safeDelivery === 'interrupt') {
+    const res = await resumeThread(input, {
+      message, model, mode, replyTo, timeoutMs, codexHome, run, runAppServer, exists,
+    });
+    return { ...res, delivery: 'interrupt' };
+  }
+  const queued = await queueMessage(input, { message, replyTo, resume, codexHome, run, exists });
+  return { ...queued, delivery: 'when_idle' };
 }
 
 export function parseCli(argv) {
@@ -356,6 +639,9 @@ export function parseCli(argv) {
     else if (arg === '--git-repo') opts.gitRepo = rest[++i];
     else if (arg === '--branch') opts.branch = rest[++i];
     else if (arg === '--model') opts.model = rest[++i];
+    else if (arg === '--mode') opts.mode = rest[++i];
+    else if (arg === '--delivery') opts.delivery = rest[++i];
+    else if (arg === '--thread-source') opts.threadSource = rest[++i];
     else if (arg === '--message') opts.message = rest[++i];
     else if (arg === '--reply-to') opts.replyTo = rest[++i];
     else if (arg.startsWith('--')) throw new CodexSessionError('INVALID_ARGUMENT', `Unknown option: ${arg}`);
@@ -370,7 +656,7 @@ async function main() {
   if (command === 'list') result = await listThreads(opts);
   else if (command === 'inspect') result = await inspectThread(positional[0]);
   else if (command === 'create') result = await createThread(opts);
-  else if (command === 'send') result = await queueMessage(positional[0], opts);
+  else if (command === 'send') result = await sendMessage(positional[0], opts);
   else if (command === 'resume') result = await resumeThread(positional[0], opts);
   else throw new CodexSessionError('INVALID_ARGUMENT', 'Usage: codex-session.mjs <list|inspect|create|send|resume> ...');
   console.log(JSON.stringify(result, null, 2));

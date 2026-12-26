@@ -21,9 +21,9 @@ node "<SKILL_DIR>/scripts/remote-session.mjs" status
 
 ## 1. 首次配对（仅需一次，6 位一次性短码）
 
-1. 在**目标机器**（例如 Windows 工作站，VPN 内网 IP 为 `100.64.0.20`）启动 Gateway 并生成一次性配对码（5 分钟有效、单次消费、输错 5 次锁定）：
+1. 在**目标机器**（例如 Windows 工作站，VPN 内网 IP 为 `100.64.0.20`）启动 Gateway，可加 `--save` 持久化配置到 `0600` 的 `config.json`（之后日常只需 `npm run gateway` 一键启动），首次配对附带 `--pair`：
    ```bash
-   node src/gateway.js --host 100.64.0.20 --port 19400 --name win-dev --allow-writes --pair
+   node src/gateway.js --host 100.64.0.20 --port 19400 --name win-dev --allow-writes --save --pair
    ```
 2. 在**发起方机器**（例如 macOS）输入对端内网 IP 和屏幕上显示的 6 位短码完成配对：
    ```bash
@@ -55,7 +55,7 @@ node "<SKILL_DIR>/scripts/remote-session.mjs" inspect agent://win-dev/antigravit
 
 # 向远端会话发消息（支持 --delivery / --model / --allow-tools / --no-allow-tools）并附带跨机双向回调
 # --delivery when_idle（默认）：普通消息，目标运行中时排队等空闲后处理
-# --delivery interrupt：即时引导/纠正，要求运行中的目标会话在下一步马上处理（Antigravity 原生纠正 / DSH steer）
+# --delivery interrupt：即时引导/纠正，要求目标立即处理（Antigravity 原生纠正 / DSH steer / Codex app-server 桌面唤醒）
 node "<SKILL_DIR>/scripts/remote-session.mjs" send \
   agent://win-dev/antigravity/<WIN_SESSION_ID> \
   --message "<任务指令>" \

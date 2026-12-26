@@ -5,7 +5,7 @@ import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { NonceWindow, PairingManager, signRequest, verifySignedRequest } from '../src/gateway-auth.js';
-import { startGateway } from '../src/gateway.js';
+import { gatewayConfigFile, resolveGatewayOptions, saveGatewayConfig, startGateway } from '../src/gateway.js';
 import { dispatch, parseAgentUri } from '../skills/remote-session/scripts/remote-session.mjs';
 import { SessionError } from '../src/rpc.js';
 
@@ -220,6 +220,7 @@ test('end-to-end gateway pairing, 0600 persistence, HMAC RPC routing, replay pro
   assert.equal(offlineStatus.paired_peers, 1);
   assert.equal(offlineStatus.online_peers, 0);
   assert.equal(offlineStatus.peers[0].state, 'offline');
+  assert.equal(offlineStatus.peers[0].reason, 'CONNECTION_REFUSED');
   assert.equal(offlineStatus.local_agents_unaffected, true);
 
   const emptyState = mkdtempSync(join(tmpdir(), 'gw-empty-state-'));
@@ -227,4 +228,34 @@ test('end-to-end gateway pairing, 0600 persistence, HMAC RPC routing, replay pro
   const unpairedStatus = await dispatch(['status', '--state-dir', emptyState]);
   assert.equal(unpairedStatus.paired_peers, 0);
   assert.equal(unpairedStatus.online_peers, 0);
+});
+
+test('gateway persists and reloads config.json defaults with CLI overrides', async t => {
+  const stateDir = mkdtempSync(join(tmpdir(), 'gw-cfg-state-'));
+  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+
+  // Without config.json, keeps safe loopback read-only defaults
+  const defaults = await resolveGatewayOptions([], { stateDir });
+  assert.equal(defaults.host, '127.0.0.1');
+  assert.equal(defaults.port, 19400);
+  assert.equal(defaults.allowWrites, false);
+  assert.equal(defaults.configLoaded, false);
+
+  await saveGatewayConfig({ host: '192.168.1.144', port: 19401, nodeName: 'mac-pro', allowWrites: true }, stateDir);
+  if (process.platform !== 'win32') {
+    assert.equal(statSync(gatewayConfigFile(stateDir)).mode & 0o777, 0o600);
+  }
+
+  const loaded = await resolveGatewayOptions([], { stateDir });
+  assert.equal(loaded.host, '192.168.1.144');
+  assert.equal(loaded.port, 19401);
+  assert.equal(loaded.nodeName, 'mac-pro');
+  assert.equal(loaded.allowWrites, true);
+  assert.equal(loaded.configLoaded, true);
+
+  // Explicit CLI flags override saved config
+  const overridden = await resolveGatewayOptions(['--read-only', '--port', '19500'], { stateDir });
+  assert.equal(overridden.host, '192.168.1.144');
+  assert.equal(overridden.port, 19500);
+  assert.equal(overridden.allowWrites, false);
 });

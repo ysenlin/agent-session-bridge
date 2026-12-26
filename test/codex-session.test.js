@@ -12,6 +12,7 @@ import {
   inspectThread,
   createThread,
   queueMessage,
+  sendMessage,
   resumeThread,
   parseCli,
 } from '../skills/codex-session/scripts/codex-session.mjs';
@@ -122,8 +123,85 @@ test('queues messages with callback hints and refuses archived or child threads'
   assert.equal(codexCall.args[0], 'queue');
   assert.match(codexCall.args[4], /antigravity_send_message/);
 
-  const resumed = await resumeThread(ACTIVE_ID, { message: 'Sync ping', model: 'gpt-5-codex', codexHome, run });
+  // Default desktop mode uses app-server thread/start & thread/resume + turn/start
+  const appServerCalls = [];
+  const runAppServer = async (program, params) => {
+    appServerCalls.push({ program, params });
+    if (params.action === 'create') {
+      return {
+        thread_id: '77777777-7777-4777-8777-777777777777',
+        source: 'vscode',
+        model: params.model ?? 'gpt-desktop',
+        output: 'desktop created output',
+      };
+    }
+    return {
+      thread_id: params.threadId,
+      source: 'vscode',
+      model: params.model ?? 'gpt-desktop',
+      output: 'desktop resumed output',
+    };
+  };
+
+  const desktopDir = join(codexHome, 'desktop-codex-space');
+  const createdDesktop = await createThread({
+    cwd: desktopDir,
+    workspaceMode: 'create_dir',
+    model: 'gpt-5-codex',
+    message: 'Desktop bootstrap',
+    codexHome,
+    run,
+    runAppServer,
+  });
+  assert.equal(createdDesktop.status, 'completed');
+  assert.equal(createdDesktop.mode, 'desktop');
+  assert.equal(createdDesktop.source, 'vscode');
+  assert.equal(createdDesktop.thread_id, '77777777-7777-4777-8777-777777777777');
+  assert.equal(createdDesktop.output, 'desktop created output');
+  assert.equal(appServerCalls[0].params.action, 'create');
+  assert.equal(appServerCalls[0].params.cwd, createdDesktop.cwd);
+
+  const resumedDesktop = await resumeThread(ACTIVE_ID, {
+    message: 'Desktop resume ping',
+    model: 'gpt-5-codex',
+    codexHome,
+    run,
+    runAppServer,
+  });
+  assert.equal(resumedDesktop.status, 'completed');
+  assert.equal(resumedDesktop.mode, 'desktop');
+  assert.equal(resumedDesktop.source, 'vscode');
+  assert.equal(resumedDesktop.output, 'desktop resumed output');
+  assert.equal(appServerCalls[1].params.action, 'resume');
+  assert.equal(appServerCalls[1].params.threadId, ACTIVE_ID);
+
+  // sendMessage with delivery='interrupt' immediately executes via desktop app-server
+  const directSent = await sendMessage(`codex://threads/${ACTIVE_ID}`, {
+    message: 'Direct interrupt ping',
+    delivery: 'interrupt',
+    codexHome,
+    run,
+    runAppServer,
+  });
+  assert.equal(directSent.delivery, 'interrupt');
+  assert.equal(directSent.mode, 'desktop');
+  assert.equal(directSent.output, 'desktop resumed output');
+  assert.equal(appServerCalls[2].params.action, 'resume');
+
+  // sendMessage default when_idle queues via codex queue
+  const queuedSent = await sendMessage(`codex://threads/${ACTIVE_ID}`, {
+    message: 'Queued ping',
+    codexHome,
+    run,
+    runAppServer,
+  });
+  assert.equal(queuedSent.delivery, 'when_idle');
+  assert.equal(queuedSent.status, 'queued');
+
+  // Explicit mode='exec' fallback preserves CLI behavior
+  const resumed = await resumeThread(ACTIVE_ID, { message: 'Sync ping', model: 'gpt-5-codex', mode: 'exec', codexHome, run });
   assert.equal(resumed.status, 'completed');
+  assert.equal(resumed.mode, 'exec');
   assert.equal(resumed.model, 'gpt-5-codex');
   assert.equal(resumed.output, 'synthetic resume output');
   const resumeCall = calls.findLast(c => c.program === 'codex' && c.args[0] === 'exec');
@@ -135,11 +213,13 @@ test('queues messages with callback hints and refuses archived or child threads'
     workspaceMode: 'create_dir',
     initGit: true,
     model: 'gpt-5-codex',
+    mode: 'exec',
     message: 'Bootstrap task',
     codexHome,
     run,
   });
   assert.equal(created.status, 'completed');
+  assert.equal(created.mode, 'exec');
   assert.equal(created.thread_id, '55555555-5555-4555-8555-555555555555');
   assert.equal(created.uri, 'codex://threads/55555555-5555-4555-8555-555555555555');
   assert.equal(created.workspace_created, true);
@@ -147,18 +227,21 @@ test('queues messages with callback hints and refuses archived or child threads'
   assert.equal(created.model, 'gpt-5-codex');
   const createCall = calls.findLast(c => c.program === 'codex' && c.args[0] === 'exec');
   assert.deepEqual(createCall.args.slice(0, 5), ['exec', '--cd', created.cwd, '--model', 'gpt-5-codex']);
+  assert.equal(created.source, null);
 
   const plainDir = join(codexHome, 'plain-codex-space');
   const createdPlain = await createThread({
     cwd: plainDir,
     workspaceMode: 'create_dir',
+    mode: 'exec',
+    threadSource: 'cli',
     message: 'Non-git task',
     codexHome,
     run,
   });
   assert.equal(createdPlain.is_git_repo, false);
   const plainCall = calls.findLast(c => c.program === 'codex' && c.args[0] === 'exec');
-  assert.deepEqual(plainCall.args.slice(0, 4), ['exec', '--cd', createdPlain.cwd, '--skip-git-repo-check']);
+  assert.deepEqual(plainCall.args.slice(0, 6), ['exec', '--cd', createdPlain.cwd, '--thread-source', 'cli', '--skip-git-repo-check']);
 
   assert.equal(
     resolveCodexBin({
@@ -189,4 +272,30 @@ test('queues messages with callback hints and refuses archived or child threads'
     positional: [],
     opts: { limit: 5, includeArchived: true },
   });
+  assert.deepEqual(parseCli(['create', '--cwd', '/tmp/proj-a', '--thread-source', 'vscode', '--message', 'hi']), {
+    command: 'create',
+    positional: [],
+    opts: { cwd: '/tmp/proj-a', threadSource: 'vscode', message: 'hi' },
+  });
+
+  // resumeThread strips Windows extended-length prefix and forwards cwd to run()
+  const resumeOpts = [];
+  const winId = '66666666-6666-4666-8666-666666666666';
+  execFileSync('sqlite3', [join(codexHome, 'state_5.sqlite'), `
+    INSERT INTO threads VALUES ('${winId}', 'Win git thread', NULL, '\\\\?\\D:\\project\\repo', 'vscode', 'gpt-test', 0, 'hi', 1700000005, 1700000005000, 1700000005000, NULL);
+  `]);
+  const winRun = async (program, args, _timeout, opts) => {
+    if (program === 'sqlite3') return { stdout: execFileSync(program, args, { encoding: 'utf8' }), stderr: '' };
+    resumeOpts.push({ args, opts });
+    return { stdout: 'win resumed', stderr: '' };
+  };
+  await resumeThread(winId, {
+    message: 'ping',
+    mode: 'exec',
+    codexHome,
+    run: winRun,
+    exists: p => p.endsWith('state_5.sqlite') || p === 'D:\\project\\repo' || p === join('D:\\project\\repo', '.git'),
+  });
+  assert.equal(resumeOpts[0].opts.cwd, 'D:\\project\\repo');
+  assert.equal(resumeOpts[0].args.includes('--skip-git-repo-check'), false);
 });
